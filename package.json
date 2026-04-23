@@ -1,0 +1,51 @@
+{
+  "name": "claude-usage-dashboard",
+  "version": "0.1.0",
+  "description": "Local dashboard for Claude Code token usage and cost",
+  "main": "out/main/index.js",
+  "author": "gabeb",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/launch.mjs electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "start": "node scripts/launch.mjs electron-vite preview",
+    "dist:win": "electron-vite build && node scripts/launch.mjs electron-builder --win --x64",
+    "pack:win": "electron-vite build && node scripts/launch.mjs electron-builder --win --x64 --dir"
+  },
+  "build": {
+    "appId": "com.gabeb.claude-usage-dashboard",
+    "productName": "Claude Usage Dashboard",
+    "asar": true,
+    "files": ["out/**/*", "package.json"],
+    "directories": { "buildResources": "resources" },
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "resources/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^2.3.0",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11"
+  },
+  "dependencies": {
+    "pino": "^9.5.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "recharts": "^2.13.3",
+    "zustand": "^5.0.2"
+  }
+}

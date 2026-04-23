@@ -1,0 +1,110 @@
+/* Tooltip primitives. Two usage modes share one visual language:
+   - HoverLabel wraps any label with a dotted-underline hover hint.
+   - InfoTooltip renders a small (i) glyph with a longer-form card.
+   Cards are rendered via portal at document.body with fixed coordinates
+   so they can't be clipped by any parent overflow. */
+
+.wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.hoverLabel {
+  border-bottom: 1px dotted var(--color-text-dim);
+  cursor: help;
+  outline: none;
+}
+
+.hoverLabel:focus-visible {
+  border-bottom-color: var(--color-accent);
+  border-bottom-style: solid;
+}
+
+.infoIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 4px;
+  padding: 0;
+  border: 1px solid var(--color-text-dim);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-dim);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  vertical-align: middle;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.infoIcon:hover,
+.infoIcon:focus-visible {
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+  outline: none;
+}
+
+.card {
+  position: fixed;
+  z-index: 9999;
+  min-width: 180px;
+  max-width: 320px;
+  padding: var(--space-3) var(--space-3);
+  background: var(--color-bg-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  color: var(--color-text);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.cardShown {
+  animation: fade 120ms ease-out;
+}
+
+/* Rich-content cards let the cursor enter them so the user can actually
+   read; simple text tooltips stay pointer-events:none so they don't
+   block clicks on nearby UI. */
+.cardInteractive {
+  pointer-events: auto;
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text);
+  margin: 0 0 6px 0;
+  letter-spacing: 0.01em;
+}
+
+.body {
+  color: var(--color-text-muted);
+  margin: 0;
+}
+
+.short {
+  color: var(--color-text-muted);
+  margin: 0;
+}

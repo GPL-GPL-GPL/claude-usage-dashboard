@@ -1,0 +1,118 @@
+.tier {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.tierLabel {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  padding-left: 2px;
+}
+
+.tierTitle {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-text-dim);
+}
+
+.tierHint {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-3);
+}
+
+.kpi {
+  background: var(--color-bg-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4) var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  position: relative;
+  overflow: visible;
+}
+
+.kpiAccent::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, var(--color-accent-soft), transparent 40%);
+  opacity: 0.5;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+.label {
+  color: var(--color-text-dim);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.value {
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--color-text);
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  position: relative;
+}
+
+.accentValue {
+  color: var(--color-accent);
+}
+
+.hint {
+  color: var(--color-text-muted);
+  font-size: 11px;
+  position: relative;
+  min-height: 15px;
+  line-height: 1.4;
+}
+
+.hintPositive {
+  color: var(--color-success);
+}
+
+.hintNegative {
+  color: var(--color-danger);
+}
+
+.deltaBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.deltaUp {
+  color: var(--color-danger);
+}
+
+.deltaDown {
+  color: var(--color-success);
+}
+
+.deltaFlat {
+  color: var(--color-text-muted);
+}
