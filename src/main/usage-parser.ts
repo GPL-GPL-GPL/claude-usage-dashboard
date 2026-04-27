@@ -1,16 +1,21 @@
-// Parses every session JSONL file under ~/.claude/projects/ and builds
-// aggregated token/cost stats. Tracks rich per-entity buckets so the
-// renderer can compute every derived ratio without a second pass:
+// Parses every session JSONL file under ~/.claude/projects/ AND every
+// Codex rollout under ~/.codex/sessions/, then builds aggregated
+// token/cost stats. Tracks rich per-entity buckets so the renderer can
+// compute every derived ratio without a second pass:
 //
 //   * per-project: cost, prompts, sessions, first/last activity, top model
 //   * per-model:   cost, prompts, sessions, first/last activity
 //   * per-day:     cost, prompts, sessions, top model
-//   * per-session: cost, prompts, duration, top model
+//   * per-session: cost, prompts, duration, top model, source
 //   * per-hour:    cost/prompts bucketed by local hour of day
 //   * per-weekday: cost/prompts bucketed by local weekday (0 = Sun)
 //
 // Cost is tracked split by token class (input/output/cache-write/cache-read)
 // so dollar attribution stays accurate across mixed-model aggregation.
+//
+// The parser produces a SourcedReport with three independent aggregations
+// — `all`, `claude`, `codex` — by feeding every parsed event into the
+// `all` state plus its source-specific state.
 
 import { createReadStream, promises as fs, type Dirent } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
@@ -22,6 +27,8 @@ import type {
   HourBucket,
   NamedBucket,
   SessionBucket,
+  Source,
+  SourcedReport,
   TokenBucket,
   Totals,
   UsageReport,
@@ -35,10 +42,16 @@ import { getLogger, logError } from './logger'
 // Paths
 // ---------------------------------------------------------------------------
 const CLAUDE_HOME = process.env.CLAUDE_HOME ?? join(homedir(), '.claude')
-const PROJECTS_DIR = join(CLAUDE_HOME, 'projects')
+const CODEX_HOME = process.env.CODEX_HOME ?? join(homedir(), '.codex')
+const CLAUDE_PROJECTS_DIR = join(CLAUDE_HOME, 'projects')
+const CODEX_SESSIONS_DIR = join(CODEX_HOME, 'sessions')
 
 export function getClaudeDir(): string {
   return CLAUDE_HOME
+}
+
+export function getCodexDir(): string {
+  return CODEX_HOME
 }
 
 // ---------------------------------------------------------------------------
@@ -120,6 +133,13 @@ function newTotals(): Totals {
   }
 }
 
+interface SessionExtra extends TokenBucket {
+  first_seen: string | null
+  last_seen: string | null
+  user_prompts: number
+  source: Source
+}
+
 interface WalkState {
   totals: Totals
   perProject: Map<string, TokenBucket>
@@ -127,14 +147,7 @@ interface WalkState {
   perDay: Map<string, TokenBucket>
   perHour: Map<number, TokenBucket>
   perWeekday: Map<number, TokenBucket>
-  perSession: Map<
-    string,
-    TokenBucket & {
-      first_seen: string | null
-      last_seen: string | null
-      user_prompts: number
-    }
-  >
+  perSession: Map<string, SessionExtra>
 
   // Counts that don't live on TokenBucket
   projectPrompts: Map<string, number>
@@ -160,6 +173,34 @@ interface WalkState {
   sessionModelCost: Map<string, Map<string, number>>
 
   sessionToProject: Map<string, string>
+}
+
+function newWalkState(): WalkState {
+  return {
+    totals: newTotals(),
+    perProject: new Map(),
+    perModel: new Map(),
+    perDay: new Map(),
+    perHour: new Map(),
+    perWeekday: new Map(),
+    perSession: new Map(),
+    projectPrompts: new Map(),
+    modelPrompts: new Map(),
+    dayPrompts: new Map(),
+    hourPrompts: new Map(),
+    weekdayPrompts: new Map(),
+    sessionsByProject: new Map(),
+    sessionsByModel: new Map(),
+    sessionsByDay: new Map(),
+    projectFirstSeen: new Map(),
+    projectLastSeen: new Map(),
+    modelFirstSeen: new Map(),
+    modelLastSeen: new Map(),
+    projectModelCost: new Map(),
+    dayModelCost: new Map(),
+    sessionModelCost: new Map(),
+    sessionToProject: new Map()
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -243,9 +284,145 @@ function topEntry(m: Map<string, number> | undefined): { name: string; share: nu
 }
 
 // ---------------------------------------------------------------------------
-// File parsing
+// Event model
 // ---------------------------------------------------------------------------
-async function parseFile(path: string, projectLabel: string, state: WalkState): Promise<void> {
+// Both Claude and Codex JSONL formats reduce to the same two events.
+// Reading once and applying to multiple states (all, source-specific) is
+// cheaper than re-walking files per state.
+type ParseEvent =
+  | {
+      kind: 'prompt'
+      ts: string
+      sid: string | null
+      project: string
+      source: Source
+    }
+  | {
+      kind: 'sample'
+      ts: string
+      sid: string
+      model: string
+      project: string
+      source: Source
+      sample: MsgSample
+    }
+
+function ensureSession(state: WalkState, sid: string, source: Source): SessionExtra {
+  let sb = state.perSession.get(sid)
+  if (!sb) {
+    sb = {
+      ...newTokenBucket(),
+      first_seen: null,
+      last_seen: null,
+      user_prompts: 0,
+      source
+    }
+    state.perSession.set(sid, sb)
+  }
+  return sb
+}
+
+function applyEvent(state: WalkState, ev: ParseEvent): void {
+  if (ev.kind === 'prompt') {
+    state.totals.user_prompts += 1
+    if (ev.sid) {
+      if (!state.sessionToProject.has(ev.sid)) {
+        state.sessionToProject.set(ev.sid, ev.project)
+      }
+      const sb = ensureSession(state, ev.sid, ev.source)
+      sb.user_prompts += 1
+      if (ev.ts) {
+        if (!sb.first_seen || ev.ts < sb.first_seen) sb.first_seen = ev.ts
+        if (!sb.last_seen || ev.ts > sb.last_seen) sb.last_seen = ev.ts
+      }
+    }
+    bumpMap(state.projectPrompts, ev.project)
+    if (ev.ts) {
+      const day = ev.ts.slice(0, 10)
+      bumpMap(state.dayPrompts, day)
+      const d = new Date(ev.ts)
+      if (!isNaN(d.getTime())) {
+        bumpMap(state.hourPrompts, d.getHours())
+        bumpMap(state.weekdayPrompts, d.getDay())
+      }
+    }
+    return
+  }
+
+  // sample
+  const { ts, sid, model, project, source, sample } = ev
+  const day = ts ? ts.slice(0, 10) : 'unknown'
+
+  addSample(state.totals, sample)
+  addSample(ensureBucket(state.perProject, project), sample)
+  addSample(ensureBucket(state.perModel, model), sample)
+  addSample(ensureBucket(state.perDay, day), sample)
+
+  const sb = ensureSession(state, sid, source)
+  addSample(sb, sample)
+
+  if (ts) {
+    sb.first_seen = minTs(sb.first_seen, ts)
+    sb.last_seen = maxTs(sb.last_seen, ts)
+
+    const d = new Date(ts)
+    if (!isNaN(d.getTime())) {
+      addSample(ensureBucket(state.perHour, d.getHours()), sample)
+      addSample(ensureBucket(state.perWeekday, d.getDay()), sample)
+    }
+
+    state.totals.first_activity = minTs(state.totals.first_activity, ts)
+    state.totals.last_activity = maxTs(state.totals.last_activity, ts)
+
+    state.projectFirstSeen.set(
+      project,
+      minTs(state.projectFirstSeen.get(project) ?? null, ts)
+    )
+    state.projectLastSeen.set(
+      project,
+      maxTs(state.projectLastSeen.get(project) ?? null, ts)
+    )
+    state.modelFirstSeen.set(model, minTs(state.modelFirstSeen.get(model) ?? null, ts))
+    state.modelLastSeen.set(model, maxTs(state.modelLastSeen.get(model) ?? null, ts))
+  }
+
+  let pSet = state.sessionsByProject.get(project)
+  if (!pSet) {
+    pSet = new Set()
+    state.sessionsByProject.set(project, pSet)
+  }
+  pSet.add(sid)
+
+  let mSet = state.sessionsByModel.get(model)
+  if (!mSet) {
+    mSet = new Set()
+    state.sessionsByModel.set(model, mSet)
+  }
+  mSet.add(sid)
+
+  let dSet = state.sessionsByDay.get(day)
+  if (!dSet) {
+    dSet = new Set()
+    state.sessionsByDay.set(day, dSet)
+  }
+  dSet.add(sid)
+
+  addToInnerCost(state.projectModelCost, project, model, sample.cost)
+  addToInnerCost(state.dayModelCost, day, model, sample.cost)
+  addToInnerCost(state.sessionModelCost, sid, model, sample.cost)
+
+  if (!state.sessionToProject.has(sid)) {
+    state.sessionToProject.set(sid, project)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Claude file → events
+// ---------------------------------------------------------------------------
+async function* readClaudeFile(
+  path: string,
+  projectLabel: string
+): AsyncGenerator<ParseEvent> {
   const rl = createInterface({
     input: createReadStream(path, { encoding: 'utf8' }),
     crlfDelay: Infinity
@@ -265,41 +442,24 @@ async function parseFile(path: string, projectLabel: string, state: WalkState): 
     const rtype = rec['type']
 
     if (rtype === 'user') {
-      const sid = rec['sessionId'] as string | undefined
+      // Claude Code emits `type: "user"` for several things that are NOT
+      // human turns: tool results (one per tool call), sidechain/subagent
+      // messages, and synthetic meta records (slash-command bookkeeping,
+      // hook reminders). Counting all of them inflates user_prompts by
+      // ~9x in practice, which then distorts cost/prompt and prompts/session.
+      // Only emit when the record looks like a real user turn.
+      if (rec['isMeta'] === true || rec['isSidechain'] === true) continue
+      const msg = (rec['message'] ?? {}) as Record<string, unknown>
+      const content = msg['content']
+      if (Array.isArray(content)) {
+        const hasToolResult = content.some(
+          (c) => typeof c === 'object' && c !== null && (c as { type?: unknown }).type === 'tool_result'
+        )
+        if (hasToolResult) continue
+      }
+      const sid = (rec['sessionId'] as string | undefined) ?? null
       const ts = (rec['timestamp'] as string | undefined) ?? ''
-      state.totals.user_prompts += 1
-
-      if (sid) {
-        if (!state.sessionToProject.has(sid)) {
-          state.sessionToProject.set(sid, projectLabel)
-        }
-        let sb = state.perSession.get(sid)
-        if (!sb) {
-          sb = {
-            ...newTokenBucket(),
-            first_seen: null,
-            last_seen: null,
-            user_prompts: 0
-          }
-          state.perSession.set(sid, sb)
-        }
-        sb.user_prompts += 1
-        if (ts) {
-          if (!sb.first_seen || ts < sb.first_seen) sb.first_seen = ts
-          if (!sb.last_seen || ts > sb.last_seen) sb.last_seen = ts
-        }
-      }
-
-      bumpMap(state.projectPrompts, projectLabel)
-      if (ts) {
-        const day = ts.slice(0, 10)
-        bumpMap(state.dayPrompts, day)
-        const d = new Date(ts)
-        if (!isNaN(d.getTime())) {
-          bumpMap(state.hourPrompts, d.getHours())
-          bumpMap(state.weekdayPrompts, d.getDay())
-        }
-      }
+      yield { kind: 'prompt', ts, sid, project: projectLabel, source: 'claude' }
       continue
     }
 
@@ -312,7 +472,6 @@ async function parseFile(path: string, projectLabel: string, state: WalkState): 
     const model = (msg['model'] as string | undefined) ?? 'unknown'
     const sid = (rec['sessionId'] as string | undefined) ?? 'unknown'
     const ts = (rec['timestamp'] as string | undefined) ?? ''
-    const day = ts ? ts.slice(0, 10) : 'unknown'
 
     const inp = (usage['input_tokens'] ?? 0) as number
     const out = (usage['output_tokens'] ?? 0) as number
@@ -332,86 +491,163 @@ async function parseFile(path: string, projectLabel: string, state: WalkState): 
       cost: split.total
     }
 
-    addSample(state.totals, sample)
-    addSample(ensureBucket(state.perProject, projectLabel), sample)
-    addSample(ensureBucket(state.perModel, model), sample)
-    addSample(ensureBucket(state.perDay, day), sample)
-
-    let sb = state.perSession.get(sid)
-    if (!sb) {
-      sb = {
-        ...newTokenBucket(),
-        first_seen: null,
-        last_seen: null,
-        user_prompts: 0
-      }
-      state.perSession.set(sid, sb)
-    }
-    addSample(sb, sample)
-
-    if (ts) {
-      sb.first_seen = minTs(sb.first_seen, ts)
-      sb.last_seen = maxTs(sb.last_seen, ts)
-
-      const d = new Date(ts)
-      if (!isNaN(d.getTime())) {
-        addSample(ensureBucket(state.perHour, d.getHours()), sample)
-        addSample(ensureBucket(state.perWeekday, d.getDay()), sample)
-      }
-
-      state.totals.first_activity = minTs(state.totals.first_activity, ts)
-      state.totals.last_activity = maxTs(state.totals.last_activity, ts)
-
-      state.projectFirstSeen.set(
-        projectLabel,
-        minTs(state.projectFirstSeen.get(projectLabel) ?? null, ts)
-      )
-      state.projectLastSeen.set(
-        projectLabel,
-        maxTs(state.projectLastSeen.get(projectLabel) ?? null, ts)
-      )
-      state.modelFirstSeen.set(
-        model,
-        minTs(state.modelFirstSeen.get(model) ?? null, ts)
-      )
-      state.modelLastSeen.set(
-        model,
-        maxTs(state.modelLastSeen.get(model) ?? null, ts)
-      )
-    }
-
-    // Uniqueness sets
-    let pSet = state.sessionsByProject.get(projectLabel)
-    if (!pSet) {
-      pSet = new Set()
-      state.sessionsByProject.set(projectLabel, pSet)
-    }
-    pSet.add(sid)
-
-    let mSet = state.sessionsByModel.get(model)
-    if (!mSet) {
-      mSet = new Set()
-      state.sessionsByModel.set(model, mSet)
-    }
-    mSet.add(sid)
-
-    let dSet = state.sessionsByDay.get(day)
-    if (!dSet) {
-      dSet = new Set()
-      state.sessionsByDay.set(day, dSet)
-    }
-    dSet.add(sid)
-
-    addToInnerCost(state.projectModelCost, projectLabel, model, split.total)
-    addToInnerCost(state.dayModelCost, day, model, split.total)
-    addToInnerCost(state.sessionModelCost, sid, model, split.total)
-
-    if (!state.sessionToProject.has(sid)) {
-      state.sessionToProject.set(sid, projectLabel)
+    yield {
+      kind: 'sample',
+      ts,
+      sid,
+      model,
+      project: projectLabel,
+      source: 'claude',
+      sample
     }
   }
 }
 
+// ---------------------------------------------------------------------------
+// Codex file → events
+// ---------------------------------------------------------------------------
+// Codex JSONL structure (verified against ~/.codex/sessions/*.jsonl):
+//   - First line:  type:"session_meta", payload.{ id, cwd, originator }
+//   - Per turn:    type:"turn_context", payload.model
+//   - Prompt:      type:"event_msg",    payload.type:"user_message"
+//   - Token use:   type:"event_msg",    payload.type:"token_count"
+//                  payload.info.{ total_token_usage, last_token_usage }
+//
+// Token-count events re-emit with no real change between turns. To avoid
+// double-counting, deltas are derived from the monotonic increase in the
+// cumulative `total_token_usage` per session — NOT from `last_token_usage`.
+async function* readCodexFile(path: string): AsyncGenerator<ParseEvent> {
+  const rl = createInterface({
+    input: createReadStream(path, { encoding: 'utf8' }),
+    crlfDelay: Infinity
+  })
+
+  let sessionId: string | null = null
+  let project: string | null = null
+  let currentModel = 'unknown'
+
+  // Cumulative token totals at the last sample we emitted, per token class.
+  let prevInput = 0
+  let prevOutput = 0
+  let prevCachedInput = 0
+  let prevReasoning = 0
+
+  for await (const rawLine of rl) {
+    const line = rawLine.trim()
+    if (!line) continue
+
+    let rec: Record<string, unknown>
+    try {
+      rec = JSON.parse(line) as Record<string, unknown>
+    } catch {
+      continue
+    }
+
+    const rtype = rec['type']
+
+    if (rtype === 'session_meta') {
+      const payload = (rec['payload'] ?? {}) as Record<string, unknown>
+      sessionId = (payload['id'] as string | undefined) ?? null
+      const cwd = payload['cwd'] as string | undefined
+      project = cwd ? normalizePath(cwd) : null
+      continue
+    }
+
+    if (rtype === 'turn_context') {
+      const payload = (rec['payload'] ?? {}) as Record<string, unknown>
+      const m = payload['model'] as string | undefined
+      if (m) currentModel = m
+      continue
+    }
+
+    if (rtype !== 'event_msg') continue
+
+    const payload = (rec['payload'] ?? {}) as Record<string, unknown>
+    const ptype = payload['type']
+
+    if (ptype === 'user_message') {
+      const ts = (rec['timestamp'] as string | undefined) ?? ''
+      yield {
+        kind: 'prompt',
+        ts,
+        sid: sessionId,
+        project: project ?? 'unknown',
+        source: 'codex'
+      }
+      continue
+    }
+
+    if (ptype !== 'token_count') continue
+    if (!sessionId) continue
+
+    const info = (payload['info'] ?? {}) as Record<string, unknown>
+    const total = (info['total_token_usage'] ?? {}) as Record<string, number | null | undefined>
+    const totInput = (total['input_tokens'] ?? 0) as number
+    const totOutput = (total['output_tokens'] ?? 0) as number
+    const totCached = (total['cached_input_tokens'] ?? 0) as number
+    const totReasoning = (total['reasoning_output_tokens'] ?? 0) as number
+
+    // Skip if the cumulative totals haven't advanced (re-emit of the same
+    // turn, which happens frequently in Codex rollouts).
+    const sumNow = totInput + totOutput + totCached + totReasoning
+    const sumPrev = prevInput + prevOutput + prevCachedInput + prevReasoning
+    if (sumNow <= sumPrev) continue
+
+    const dInput = Math.max(0, totInput - prevInput)
+    const dOutput = Math.max(0, totOutput - prevOutput)
+    const dCached = Math.max(0, totCached - prevCachedInput)
+    const dReasoning = Math.max(0, totReasoning - prevReasoning)
+
+    prevInput = totInput
+    prevOutput = totOutput
+    prevCachedInput = totCached
+    prevReasoning = totReasoning
+
+    // Map Codex token classes onto the existing TokenBucket schema:
+    //   - fresh input  = total input − cached_input   (Codex includes
+    //                    cached tokens in its `input_tokens` total)
+    //   - output       = output + reasoning           (OpenAI bills both
+    //                    at the output rate)
+    //   - cache_read   = cached_input
+    //   - cache_write  = 0                            (not separately metered)
+    const freshInput = Math.max(0, dInput - dCached)
+    const outAll = dOutput + dReasoning
+
+    const split = costSplit(currentModel, {
+      input_tokens: freshInput,
+      output_tokens: outAll,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: dCached
+    })
+
+    const sample: MsgSample = {
+      inp: freshInput,
+      out: outAll,
+      cw: 0,
+      cr: dCached,
+      costInput: split.input,
+      costOutput: split.output,
+      costCacheWrite: split.cacheWrite,
+      costCacheRead: split.cacheRead,
+      cost: split.total
+    }
+
+    const ts = (rec['timestamp'] as string | undefined) ?? ''
+    yield {
+      kind: 'sample',
+      ts,
+      sid: sessionId,
+      model: currentModel,
+      project: project ?? 'unknown',
+      source: 'codex',
+      sample
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Directory walk
+// ---------------------------------------------------------------------------
 async function listJsonl(dir: string): Promise<string[]> {
   const out: string[] = []
   let entries: Dirent[]
@@ -432,73 +668,13 @@ async function listJsonl(dir: string): Promise<string[]> {
 }
 
 // ---------------------------------------------------------------------------
-// Entry point
+// Build report from walk state
 // ---------------------------------------------------------------------------
-export async function parseAllSessions(): Promise<UsageReport> {
-  const log = getLogger()
-  const started = Date.now()
-
-  const emptyReport = (): UsageReport => ({
-    totals: newTotals(),
-    projects: [],
-    models: [],
-    days: [],
-    sessions: [],
-    hours: [],
-    weekdays: [],
-    rolling: [],
-    generated_at: new Date().toISOString(),
-    claude_dir: CLAUDE_HOME,
-    file_count: 0,
-    parse_ms: Date.now() - started
-  })
-
-  try {
-    await fs.access(PROJECTS_DIR)
-  } catch {
-    log.warn({ projectsDir: PROJECTS_DIR }, 'projects dir missing')
-    return emptyReport()
-  }
-
-  const files = await listJsonl(PROJECTS_DIR)
-  log.info({ count: files.length }, 'parsing session files')
-
-  const state: WalkState = {
-    totals: newTotals(),
-    perProject: new Map(),
-    perModel: new Map(),
-    perDay: new Map(),
-    perHour: new Map(),
-    perWeekday: new Map(),
-    perSession: new Map(),
-    projectPrompts: new Map(),
-    modelPrompts: new Map(),
-    dayPrompts: new Map(),
-    hourPrompts: new Map(),
-    weekdayPrompts: new Map(),
-    sessionsByProject: new Map(),
-    sessionsByModel: new Map(),
-    sessionsByDay: new Map(),
-    projectFirstSeen: new Map(),
-    projectLastSeen: new Map(),
-    modelFirstSeen: new Map(),
-    modelLastSeen: new Map(),
-    projectModelCost: new Map(),
-    dayModelCost: new Map(),
-    sessionModelCost: new Map(),
-    sessionToProject: new Map()
-  }
-
-  for (const path of files) {
-    const parent = path.split(/[\\/]/).slice(-2, -1)[0] ?? ''
-    const projectLabel = (await sniffCwd(path)) ?? decodeProjectFolder(parent)
-    try {
-      await parseFile(path, projectLabel, state)
-    } catch (err) {
-      logError('failed to parse session file', err, { path })
-    }
-  }
-
+function buildReport(
+  state: WalkState,
+  fileCount: number,
+  startedAt: number
+): UsageReport {
   state.totals.sessions = state.perSession.size
   state.totals.days_active = state.perDay.size
 
@@ -523,7 +699,7 @@ export async function parseAllSessions(): Promise<UsageReport> {
     .map(([name, b]) => ({
       name,
       ...b,
-      user_prompts: 0, // prompts are user turns, not model-attributable
+      user_prompts: 0,
       sessions: state.sessionsByModel.get(name)?.size ?? 0,
       first_seen: state.modelFirstSeen.get(name) ?? null,
       last_seen: state.modelLastSeen.get(name) ?? null,
@@ -572,7 +748,8 @@ export async function parseAllSessions(): Promise<UsageReport> {
         last_seen: last,
         duration_sec: duration,
         user_prompts: b.user_prompts,
-        top_model: top?.name ?? null
+        top_model: top?.name ?? null,
+        source: b.source
       }
     })
     .sort((a, b) => b.cost_usd - a.cost_usd)
@@ -613,7 +790,7 @@ export async function parseAllSessions(): Promise<UsageReport> {
 
   const rolling = rolling7(days)
 
-  const report: UsageReport = {
+  return {
     totals: state.totals,
     projects,
     models,
@@ -624,17 +801,82 @@ export async function parseAllSessions(): Promise<UsageReport> {
     rolling,
     generated_at: new Date().toISOString(),
     claude_dir: CLAUDE_HOME,
-    file_count: files.length,
-    parse_ms: Date.now() - started
+    file_count: fileCount,
+    parse_ms: Date.now() - startedAt
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+export async function parseAllSessions(): Promise<SourcedReport> {
+  const log = getLogger()
+  const started = Date.now()
+
+  const all = newWalkState()
+  const claude = newWalkState()
+  const codex = newWalkState()
+
+  // ---- Claude --------------------------------------------------------
+  let claudeFiles: string[] = []
+  try {
+    await fs.access(CLAUDE_PROJECTS_DIR)
+    claudeFiles = await listJsonl(CLAUDE_PROJECTS_DIR)
+  } catch {
+    log.warn({ dir: CLAUDE_PROJECTS_DIR }, 'claude projects dir missing')
+  }
+  log.info({ count: claudeFiles.length }, 'parsing claude session files')
+
+  for (const path of claudeFiles) {
+    const parent = path.split(/[\\/]/).slice(-2, -1)[0] ?? ''
+    const projectLabel = (await sniffCwd(path)) ?? decodeProjectFolder(parent)
+    try {
+      for await (const ev of readClaudeFile(path, projectLabel)) {
+        applyEvent(all, ev)
+        applyEvent(claude, ev)
+      }
+    } catch (err) {
+      logError('failed to parse claude session file', err, { path })
+    }
+  }
+
+  // ---- Codex ---------------------------------------------------------
+  let codexFiles: string[] = []
+  try {
+    await fs.access(CODEX_SESSIONS_DIR)
+    codexFiles = await listJsonl(CODEX_SESSIONS_DIR)
+  } catch {
+    log.warn({ dir: CODEX_SESSIONS_DIR }, 'codex sessions dir missing')
+  }
+  log.info({ count: codexFiles.length }, 'parsing codex session files')
+
+  for (const path of codexFiles) {
+    try {
+      for await (const ev of readCodexFile(path)) {
+        applyEvent(all, ev)
+        applyEvent(codex, ev)
+      }
+    } catch (err) {
+      logError('failed to parse codex session file', err, { path })
+    }
+  }
+
+  const totalFiles = claudeFiles.length + codexFiles.length
+
+  const report: SourcedReport = {
+    all: buildReport(all, totalFiles, started),
+    claude: buildReport(claude, claudeFiles.length, started),
+    codex: buildReport(codex, codexFiles.length, started)
   }
 
   log.info(
     {
-      messages: state.totals.messages,
-      sessions: state.totals.sessions,
-      cost: state.totals.cost_usd,
-      projects: projects.length,
-      days: days.length
+      claude_files: claudeFiles.length,
+      codex_files: codexFiles.length,
+      cost_all: report.all.totals.cost_usd,
+      cost_claude: report.claude.totals.cost_usd,
+      cost_codex: report.codex.totals.cost_usd,
+      sessions_all: report.all.totals.sessions
     },
     'parse complete'
   )

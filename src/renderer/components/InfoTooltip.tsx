@@ -36,6 +36,7 @@ interface PortalCardProps {
   anchor: HTMLElement | null
   children: ReactNode
   interactive?: boolean
+  wide?: boolean
   onHoverEnter?: () => void
   onHoverLeave?: () => void
 }
@@ -44,6 +45,7 @@ function PortalCard({
   anchor,
   children,
   interactive,
+  wide,
   onHoverEnter,
   onHoverLeave
 }: PortalCardProps): JSX.Element | null {
@@ -63,12 +65,16 @@ function PortalCard({
     if (top < margin) top = a.bottom + margin
     if (top + c.height > vh - margin) top = Math.max(margin, vh - margin - c.height)
 
-    let left = a.left + a.width / 2 - c.width / 2
+    // Wide cards center to the viewport (the anchor cell is too narrow to be
+    // a useful pivot at this width). Normal cards center on the anchor.
+    let left = wide
+      ? (vw - c.width) / 2
+      : a.left + a.width / 2 - c.width / 2
     if (left < margin) left = margin
     if (left + c.width > vw - margin) left = vw - margin - c.width
 
     setCoords({ top, left })
-  }, [anchor])
+  }, [anchor, wide])
 
   if (typeof document === 'undefined') return null
 
@@ -78,7 +84,7 @@ function PortalCard({
       role="tooltip"
       className={`${styles.card} ${coords ? styles.cardShown : ''} ${
         interactive ? styles.cardInteractive : ''
-      }`}
+      } ${wide ? styles.cardWide : ''}`}
       style={{
         top: coords?.top ?? 0,
         left: coords?.left ?? 0,
@@ -242,13 +248,15 @@ interface HoverCardProps {
   children: ReactNode
   className?: string
   style?: CSSProperties
+  wide?: boolean
 }
 
 export function HoverCard({
   content,
   children,
   className,
-  style
+  style,
+  wide
 }: HoverCardProps): JSX.Element {
   const anchorRef = useRef<HTMLSpanElement>(null)
   const { open, show, hide } = useHoverOpen()
@@ -271,6 +279,7 @@ export function HoverCard({
         <PortalCard
           anchor={anchorRef.current}
           interactive
+          wide={wide}
           onHoverEnter={show}
           onHoverLeave={hide}
         >

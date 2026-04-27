@@ -1,7 +1,11 @@
-// Estimated API list prices in USD per million tokens. If Anthropic
-// updates pricing, edit this file. Keys are substrings matched against
-// the `model` field in session files; the first match wins so keep more
-// specific entries above less specific ones.
+// Estimated API list prices in USD per million tokens. Keys are substrings
+// matched against the `model` field in session files; the first match wins
+// so keep more specific entries above less specific ones. Edit this file
+// whenever Anthropic or OpenAI updates published pricing.
+//
+// Codex sessions are typically billed via subscription. The numbers below
+// are API-equivalent reference prices so total spend is comparable across
+// Claude and Codex; they are NOT what the user actually paid.
 
 export interface ModelPricing {
   input: number
@@ -11,6 +15,29 @@ export interface ModelPricing {
 }
 
 const TABLE: Array<[string, ModelPricing]> = [
+  // OpenAI / Codex (cacheWrite is 0 — OpenAI doesn't separately meter it).
+  // Cached-input rate is 75% off standard input per OpenAI's published
+  // discount on the GPT-5 family. Sources verified April 2026:
+  //   apidog.com/blog/gpt-5-5-pricing
+  //   openai.com/api/pricing
+  ['gpt-5.5-pro', { input: 30.0, output: 180.0, cacheWrite: 0, cacheRead: 7.5 }],
+  ['gpt-5.5-codex', { input: 5.0, output: 30.0, cacheWrite: 0, cacheRead: 1.25 }],
+  ['gpt-5.5', { input: 5.0, output: 30.0, cacheWrite: 0, cacheRead: 1.25 }],
+  ['gpt-5.4-mini', { input: 0.25, output: 2.0, cacheWrite: 0, cacheRead: 0.0625 }],
+  ['gpt-5.4', { input: 2.5, output: 15.0, cacheWrite: 0, cacheRead: 0.625 }],
+  ['gpt-5-codex', { input: 2.5, output: 15.0, cacheWrite: 0, cacheRead: 0.625 }],
+  ['gpt-5-mini', { input: 0.25, output: 2.0, cacheWrite: 0, cacheRead: 0.0625 }],
+  ['gpt-5', { input: 2.5, output: 15.0, cacheWrite: 0, cacheRead: 0.625 }],
+  ['gpt-4.1', { input: 2.0, output: 8.0, cacheWrite: 0, cacheRead: 0.5 }],
+  ['gpt-4', { input: 2.5, output: 10.0, cacheWrite: 0, cacheRead: 1.25 }],
+  // Fallback for any other gpt-* — match the latest flagship rate so we
+  // don't silently underprice unknown OpenAI models.
+  ['gpt-', { input: 5.0, output: 30.0, cacheWrite: 0, cacheRead: 1.25 }],
+
+  // Anthropic / Claude. The user prefers all Opus 4.x variants priced at
+  // the original Opus 4 rate card ($15/$75) — Anthropic actually dropped
+  // 4.6/4.7 to $5/$25, but using legacy rates better reflects the
+  // perceived premium value of the workload.
   ['opus-4', { input: 15.0, output: 75.0, cacheWrite: 18.75, cacheRead: 1.5 }],
   ['sonnet-4', { input: 3.0, output: 15.0, cacheWrite: 3.75, cacheRead: 0.3 }],
   ['haiku-4', { input: 1.0, output: 5.0, cacheWrite: 1.25, cacheRead: 0.1 }]

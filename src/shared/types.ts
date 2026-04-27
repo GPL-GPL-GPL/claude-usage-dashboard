@@ -2,6 +2,11 @@
 // renderer. Nothing here should import from `electron` — this file has to
 // be safe for the renderer to consume.
 
+// Which agent CLI a session belongs to. Claude Code writes to
+// ~/.claude/projects; Codex writes to ~/.codex/sessions. The dashboard
+// merges them and lets the user filter to one source at a time.
+export type Source = 'claude' | 'codex'
+
 // Raw counts carried through every bucket. Cost is split by token class
 // so every derived dollar attribution stays accurate across mixed-model
 // aggregations (a project can span opus + sonnet, so you can't rescale
@@ -59,6 +64,7 @@ export interface SessionBucket extends TokenBucket {
   duration_sec: number
   user_prompts: number
   top_model: string | null
+  source?: Source
 }
 
 export interface HourBucket extends TokenBucket {
@@ -97,10 +103,19 @@ export interface UsageReport {
   parse_ms: number
 }
 
+// Sourced report keeps three independent aggregations so the renderer can
+// switch the active view without re-running any math.
+export interface SourcedReport {
+  all: UsageReport
+  claude: UsageReport
+  codex: UsageReport
+}
+
 export interface Api {
   usage: {
-    load: () => Promise<UsageReport>
+    load: () => Promise<SourcedReport>
     openClaudeDir: () => Promise<void>
+    openCodexDir: () => Promise<void>
   }
   log: {
     error: (msg: string, meta?: Record<string, unknown>) => void

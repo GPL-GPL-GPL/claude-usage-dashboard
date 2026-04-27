@@ -1,6 +1,6 @@
 import { ipcMain, shell } from 'electron'
-import type { UsageReport } from '@shared/types'
-import { parseAllSessions, getClaudeDir } from './usage-parser'
+import type { SourcedReport } from '@shared/types'
+import { parseAllSessions, getClaudeDir, getCodexDir } from './usage-parser'
 import { getLogger, logError } from './logger'
 
 // Central registration of every IPC channel the preload bridge exposes.
@@ -8,7 +8,7 @@ import { getLogger, logError } from './logger'
 export function registerIpc(): void {
   const log = getLogger()
 
-  ipcMain.handle('usage:load', async (): Promise<UsageReport> => {
+  ipcMain.handle('usage:load', async (): Promise<SourcedReport> => {
     try {
       return await parseAllSessions()
     } catch (err) {
@@ -22,6 +22,14 @@ export function registerIpc(): void {
       await shell.openPath(getClaudeDir())
     } catch (err) {
       logError('ipc usage:openClaudeDir failed', err)
+    }
+  })
+
+  ipcMain.handle('usage:openCodexDir', async (): Promise<void> => {
+    try {
+      await shell.openPath(getCodexDir())
+    } catch (err) {
+      logError('ipc usage:openCodexDir failed', err)
     }
   })
 

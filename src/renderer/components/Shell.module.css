@@ -110,6 +110,62 @@
   cursor: not-allowed;
 }
 
+.sourceToggle {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--color-bg-2);
+}
+
+.sourceToggleButton {
+  background: transparent;
+  border: none;
+  padding: 6px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition: all 120ms ease;
+  border-right: 1px solid var(--color-border);
+}
+
+.sourceToggleButton:last-child {
+  border-right: none;
+}
+
+.sourceToggleButton:hover:not(:disabled):not(.sourceToggleButtonActive) {
+  background: var(--color-bg-1);
+  color: var(--color-text);
+}
+
+.sourceToggleButtonActive {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.sourceToggleButton:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sourceSplit {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  font-size: 11px;
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.sourceSplit strong {
+  color: var(--color-text);
+  font-weight: 500;
+}
+
 .main {
   flex: 1;
   display: flex;

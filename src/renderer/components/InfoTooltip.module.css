@@ -82,6 +82,16 @@
   pointer-events: auto;
 }
 
+/* Wide hover surface for rich insight panels. Spans most of the viewport
+   so charts and legends have room to breathe, capped so it stays
+   readable on ultrawide displays. */
+.cardWide {
+  min-width: 0;
+  width: min(1280px, 95vw);
+  max-width: 95vw;
+  padding: var(--space-4);
+}
+
 @keyframes fade {
   from {
     opacity: 0;

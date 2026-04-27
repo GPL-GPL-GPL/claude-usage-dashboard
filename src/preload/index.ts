@@ -1,12 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { Api, UsageReport } from '@shared/types'
+import type { Api, SourcedReport } from '@shared/types'
 
 // The only surface the renderer is allowed to touch from main.
 
 const api: Api = {
   usage: {
-    load: (): Promise<UsageReport> => ipcRenderer.invoke('usage:load'),
-    openClaudeDir: (): Promise<void> => ipcRenderer.invoke('usage:openClaudeDir')
+    load: (): Promise<SourcedReport> => ipcRenderer.invoke('usage:load'),
+    openClaudeDir: (): Promise<void> => ipcRenderer.invoke('usage:openClaudeDir'),
+    openCodexDir: (): Promise<void> => ipcRenderer.invoke('usage:openCodexDir')
   },
   log: {
     error: (msg: string, meta?: Record<string, unknown>): void => {

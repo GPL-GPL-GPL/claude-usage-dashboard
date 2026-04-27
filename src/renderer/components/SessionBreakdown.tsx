@@ -123,8 +123,32 @@ export default function SessionBreakdown({ session }: Props): JSX.Element {
   return (
     <div className={styles.wrap}>
       <div className={styles.header}>
-        <span className={styles.label}>Session cost</span>
-        <span className={styles.total}>{formatUSD(session.cost_usd)}</span>
+        <div className={styles.headerLeft}>
+          <span className={styles.label}>Session cost</span>
+          <span className={styles.total}>{formatUSD(session.cost_usd)}</span>
+        </div>
+        <div className={styles.meta}>
+          <div className={styles.metaItem}>
+            <span className={styles.metaKey}>$/prompt</span>
+            <span className={styles.metaVal}>
+              {session.user_prompts > 0 ? formatUSD(cpp, 3) : '—'}
+            </span>
+          </div>
+          <div className={styles.metaItem}>
+            <span className={styles.metaKey}>Prompts</span>
+            <span className={styles.metaVal}>{session.user_prompts}</span>
+          </div>
+          <div className={styles.metaItem}>
+            <span className={styles.metaKey}>Cache hit</span>
+            <span className={styles.metaVal}>
+              {formatFraction(d.cache_hit_rate, 0)}
+            </span>
+          </div>
+          <div className={styles.metaItem}>
+            <span className={styles.metaKey}>Cache ROI</span>
+            <span className={styles.metaVal}>{formatRatio(d.cache_roi, 1)}</span>
+          </div>
+        </div>
       </div>
 
       <div className={styles.bar}>
@@ -134,6 +158,7 @@ export default function SessionBreakdown({ session }: Props): JSX.Element {
               key={s.name}
               className={styles.barSeg}
               style={{ width: `${s.share * 100}%`, background: COLORS[s.name] }}
+              title={`${s.name} · ${formatFraction(s.share, 0)}`}
             />
           ) : null
         )}
@@ -141,44 +166,23 @@ export default function SessionBreakdown({ session }: Props): JSX.Element {
 
       <div className={styles.legend}>
         {segments.map((s) => (
-          <div key={s.name} className={styles.legendRow}>
-            <span
-              className={styles.swatch}
-              style={{ background: COLORS[s.name] }}
-            />
-            <div className={styles.legendLabel}>
+          <div key={s.name} className={styles.legendCard}>
+            <div className={styles.legendTop}>
+              <span
+                className={styles.swatch}
+                style={{ background: COLORS[s.name] }}
+              />
               <span className={styles.legendName}>{s.name}</span>
-              <span className={styles.legendNote}>{s.note}</span>
-            </div>
-            <div className={styles.legendNums}>
-              <span className={styles.legendCost}>
-                {formatUSD(s.cost, s.cost > 0 && s.cost < 0.1 ? 3 : 2)}
-              </span>
               <span className={styles.legendShare}>
                 {formatFraction(s.share, 0)}
               </span>
             </div>
+            <div className={styles.legendCost}>
+              {formatUSD(s.cost, s.cost > 0 && s.cost < 0.1 ? 3 : 2)}
+            </div>
+            <div className={styles.legendNote}>{s.note}</div>
           </div>
         ))}
-      </div>
-
-      <div className={styles.meta}>
-        <div className={styles.metaItem}>
-          <span className={styles.metaKey}>$/prompt</span>
-          <span className={styles.metaVal}>
-            {session.user_prompts > 0 ? formatUSD(cpp, 3) : '—'}
-          </span>
-        </div>
-        <div className={styles.metaItem}>
-          <span className={styles.metaKey}>Cache hit</span>
-          <span className={styles.metaVal}>
-            {formatFraction(d.cache_hit_rate, 0)}
-          </span>
-        </div>
-        <div className={styles.metaItem}>
-          <span className={styles.metaKey}>Cache ROI</span>
-          <span className={styles.metaVal}>{formatRatio(d.cache_roi, 1)}</span>
-        </div>
       </div>
 
       {insight && (

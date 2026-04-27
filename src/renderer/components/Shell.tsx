@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { useAppStore, type ViewKey } from '../state/store'
+import { useAppStore, useActiveReport, type ViewKey, type SourceFilter } from '../state/store'
 import { formatUSD, formatRelative } from '../lib/format'
 import Overview from './Overview'
 import EconomicsView from './EconomicsView'
@@ -12,7 +12,7 @@ import styles from './Shell.module.css'
 interface NavEntry {
   key: ViewKey
   label: string
-  count: (report: NonNullable<ReturnType<typeof useAppStore.getState>['report']>) => number
+  count: (report: NonNullable<ReturnType<typeof useActiveReport>>) => number
 }
 
 const NAV: NavEntry[] = [
@@ -24,16 +24,27 @@ const NAV: NavEntry[] = [
   { key: 'models', label: 'Models', count: (r) => r.models.length }
 ]
 
+const SOURCES: Array<{ key: SourceFilter; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'claude', label: 'Claude' },
+  { key: 'codex', label: 'Codex' }
+]
+
 export default function Shell(): JSX.Element {
-  const report = useAppStore((s) => s.report)
+  const sourcedReport = useAppStore((s) => s.report)
   const loading = useAppStore((s) => s.loading)
   const error = useAppStore((s) => s.error)
   const view = useAppStore((s) => s.view)
+  const source = useAppStore((s) => s.source)
   const setView = useAppStore((s) => s.setView)
+  const setSource = useAppStore((s) => s.setSource)
   const refresh = useAppStore((s) => s.refresh)
 
+  const report = useActiveReport()
   const totalCost = report?.totals.cost_usd ?? 0
   const generated = report?.generated_at ?? null
+  const claudeCost = sourcedReport?.claude.totals.cost_usd ?? 0
+  const codexCost = sourcedReport?.codex.totals.cost_usd ?? 0
 
   const body = useMemo(() => {
     if (error) {
@@ -63,12 +74,50 @@ export default function Shell(): JSX.Element {
     <div className={styles.shell}>
       <header className={styles.topbar}>
         <div className={styles.brand}>
-          <div className={styles.brandMark}>CU</div>
-          <div className={styles.brandText}>Claude Usage</div>
+          <div className={styles.brandMark}>AI</div>
+          <div className={styles.brandText}>AI Coding Usage</div>
           <div className={styles.brandDivider} />
           <div className={styles.brandSub}>local · read-only</div>
         </div>
+
+        <div className={styles.sourceToggle} role="tablist" aria-label="Source filter">
+          {SOURCES.map(({ key, label }) => {
+            const isActive = source === key
+            const messages = sourcedReport ? sourcedReport[key].totals.messages : 0
+            const disabled = key !== 'all' && sourcedReport !== null && messages === 0
+            return (
+              <button
+                key={key}
+                role="tab"
+                aria-selected={isActive}
+                disabled={disabled}
+                className={
+                  isActive
+                    ? `${styles.sourceToggleButton} ${styles.sourceToggleButtonActive}`
+                    : styles.sourceToggleButton
+                }
+                onClick={() => setSource(key)}
+              >
+                {label}
+              </button>
+            )
+          })}
+        </div>
+
         <div className={styles.spacer} />
+
+        {sourcedReport && source === 'all' && (
+          <div className={styles.sourceSplit}>
+            <span>
+              Claude <strong>{formatUSD(claudeCost)}</strong>
+            </span>
+            <span>·</span>
+            <span>
+              Codex <strong>{formatUSD(codexCost)}</strong>
+            </span>
+          </div>
+        )}
+
         <div className={styles.meta}>
           <div className={styles.metaItem}>
             <span className={styles.metaLabel}>Total</span>
@@ -81,8 +130,16 @@ export default function Shell(): JSX.Element {
         </div>
         <button
           className={styles.topbarButton}
-          onClick={() => window.api.usage.openClaudeDir()}
-          title="Open ~/.claude in Explorer"
+          onClick={() =>
+            source === 'codex'
+              ? window.api.usage.openCodexDir()
+              : window.api.usage.openClaudeDir()
+          }
+          title={
+            source === 'codex'
+              ? 'Open ~/.codex in Explorer'
+              : 'Open ~/.claude in Explorer'
+          }
         >
           Open Data Dir
         </button>

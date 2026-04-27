@@ -15,6 +15,7 @@ import {
 import { TIPS } from '../lib/tooltips'
 import { HoverCard } from './InfoTooltip'
 import SessionBreakdown from './SessionBreakdown'
+import { useAppStore } from '../state/store'
 import tableStyles from './DataTable.module.css'
 
 interface Props {
@@ -41,8 +42,26 @@ function formatDate(iso: string | null): string {
 
 export default function SessionsView({ report }: Props): JSX.Element {
   const rows = report.sessions
+  const sourceFilter = useAppStore((s) => s.source)
+  const showSourceCol = sourceFilter === 'all'
+
+  const sourceColumn: Column<SessionBucket> = {
+    key: 'source',
+    label: 'Source',
+    tip: 'Which agent CLI wrote this session.',
+    width: 76,
+    render: (r) => {
+      const cls =
+        r.source === 'codex'
+          ? `${tableStyles.sourceChip} ${tableStyles.sourceChipCodex}`
+          : `${tableStyles.sourceChip} ${tableStyles.sourceChipClaude}`
+      return <span className={cls}>{r.source ?? 'claude'}</span>
+    },
+    sort: (a, b) => (a.source ?? '').localeCompare(b.source ?? '')
+  }
 
   const columns: Column<SessionBucket>[] = [
+    ...(showSourceCol ? [sourceColumn] : []),
     {
       key: 'session',
       label: 'Session',
@@ -147,7 +166,7 @@ export default function SessionsView({ report }: Props): JSX.Element {
       align: 'right',
       width: 100,
       render: (r) => (
-        <HoverCard content={<SessionBreakdown session={r} />}>
+        <HoverCard wide content={<SessionBreakdown session={r} />}>
           {formatUSD(r.cost_usd)}
         </HoverCard>
       ),
