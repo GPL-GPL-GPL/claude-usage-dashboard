@@ -28,7 +28,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { query } from '@anthropic-ai/claude-agent-sdk'
 import type {
   AssessmentProvider,
   Insight,
@@ -37,6 +36,21 @@ import type {
   SourceFilter,
   UsageReport
 } from '@shared/types'
+
+// The Agent SDK is ESM-only (sdk.mjs). Loading it via static `import`
+// would force electron-vite to bundle it (breaks the optional native dep
+// that ships claude.exe), and a top-level CJS `require()` would throw
+// ERR_REQUIRE_ESM. Dynamic import() is the only path that keeps the SDK
+// externalized AND loadable from a CJS bundle. Memoized so we only pay
+// the import cost on the first Assess click.
+type ClaudeAgentSDK = typeof import('@anthropic-ai/claude-agent-sdk')
+let sdkPromise: Promise<ClaudeAgentSDK> | null = null
+function loadAgentSdk(): Promise<ClaudeAgentSDK> {
+  if (sdkPromise === null) {
+    sdkPromise = import('@anthropic-ai/claude-agent-sdk')
+  }
+  return sdkPromise
+}
 import { deriveBucket, deriveReport, costPerPrompt } from '@shared/derive'
 import { getLogger, logError } from './logger'
 
@@ -414,6 +428,7 @@ async function runClaude(userPrompt: string, cwd: string): Promise<RunOutcome> {
   let modelUsed: string | null = CLAUDE_MODEL
   let lastError: string | null = null
 
+  const { query } = await loadAgentSdk()
   const stream = query({
     prompt: userPrompt,
     options: {

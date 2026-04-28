@@ -4,14 +4,13 @@ import { resolve } from 'path'
 
 export default defineConfig({
   main: {
-    // @anthropic-ai/claude-agent-sdk is ESM-only (sdk.mjs). Default
-    // externalizeDepsPlugin() leaves it as a runtime require() which
-    // fails with ERR_REQUIRE_ESM in CJS-bundled main. Excluding it forces
-    // Vite/Rollup to inline it into the main bundle and emit CJS for it.
-    // Other deps stay externalized.
-    plugins: [
-      externalizeDepsPlugin({ exclude: ['@anthropic-ai/claude-agent-sdk'] })
-    ],
+    // Keep all deps externalized. @anthropic-ai/claude-agent-sdk in
+    // particular MUST stay external so electron-builder copies its
+    // optional native dep (@anthropic-ai/claude-agent-sdk-win32-x64,
+    // which ships the claude.exe binary the SDK spawns at runtime)
+    // into the asar-unpacked area. We handle the ESM-only sdk.mjs via
+    // dynamic await import() at the call site, not via bundling.
+    plugins: [externalizeDepsPlugin()],
     resolve: {
       alias: {
         '@shared': resolve(__dirname, 'src/shared')
