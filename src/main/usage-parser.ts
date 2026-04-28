@@ -917,7 +917,8 @@ function buildReport(
         last_seen: state.projectLastSeen.get(name) ?? null,
         top_model: top?.name ?? null,
         top_model_share: top?.share ?? 0,
-        total_duration_sec: 0
+        total_duration_sec: 0,
+        active_duration_sec: 0
       }
     })
     .sort((a, b) => b.cost_usd - a.cost_usd)
@@ -932,7 +933,8 @@ function buildReport(
       last_seen: state.modelLastSeen.get(name) ?? null,
       top_model: null,
       top_model_share: 0,
-      total_duration_sec: 0
+      total_duration_sec: 0,
+      active_duration_sec: 0
     }))
     .sort((a, b) => b.cost_usd - a.cost_usd)
 
@@ -984,18 +986,26 @@ function buildReport(
     })
     .sort((a, b) => b.cost_usd - a.cost_usd)
 
-  // Aggregate wall-clock session durations up to totals, projects, and models.
-  // Wall-clock = last_seen − first_seen per session; includes idle gaps. Each
-  // session is counted once; the session is attributed to its project and to
-  // its top-model-by-cost.
+  // Aggregate session durations up to totals, projects, and models. Each
+  // session is counted once and attributed to its project and to its
+  // top-model-by-cost.
+  //   wall-clock = last_seen − first_seen per session; includes idle gaps
+  //   active    = sum of inter-event gaps <= 5 min; excludes idle stretches
+  // Both rollups are populated so the UI and insights can pick the right
+  // basis ("how long has this been open" vs. "hands-on effort").
   const projectByName = new Map<string, NamedBucket>(projects.map((p) => [p.name, p]))
   const modelByName = new Map<string, NamedBucket>(models.map((m) => [m.name, m]))
   for (const s of sessions) {
     state.totals.active_duration_sec += s.active_duration_sec
+    const p = projectByName.get(s.project)
+    if (p) p.active_duration_sec += s.active_duration_sec
+    if (s.top_model) {
+      const m = modelByName.get(s.top_model)
+      if (m) m.active_duration_sec += s.active_duration_sec
+    }
     if (s.duration_sec <= 0) continue
     state.totals.total_duration_sec += s.duration_sec
     state.totals.active_session_count += 1
-    const p = projectByName.get(s.project)
     if (p) p.total_duration_sec += s.duration_sec
     if (s.top_model) {
       const m = modelByName.get(s.top_model)

@@ -31,7 +31,7 @@ export const TIPS: Record<string, Tip> = {
   total_time: {
     short: "How long Claude Code has been open across all your sessions, added up.",
     body:
-      "Measured from the first message to the last message in each session. If you left the terminal open overnight without typing, those hours still count — the dashboard can only see when messages happened, not whether you were at the keyboard. Think of it as 'time with Claude Code open,' not 'time actively working.'"
+      "The big number is wall-clock — first message to last message per session, summed. If you left the terminal open overnight without typing, those hours still count. The 'active' figure in the hint excludes idle stretches longer than 5 minutes — the truer 'hands-on time' number. Wall-clock answers 'how long was Claude Code open'; active answers 'how long was I actually working.'"
   },
   avg_session_length: {
     short: 'On average, how long one session lasts from its first message to its last.',
@@ -234,14 +234,14 @@ export const TIPS: Record<string, Tip> = {
       'Takes all the money spent on this row and divides by the actual text Claude wrote back. Low = most of your spending turned into answers. High = most went to reading context instead.'
   },
   col_time: {
-    short: 'How long the sessions in this row lasted, added up. Includes idle time.',
+    short: 'Hands-on time across this row — idle stretches over 5 min are excluded.',
     body:
-      "Sum of each session's duration — first message to last. Leaving a session open overnight counts the whole overnight, because the dashboard can only see when messages happened, not whether you were typing."
+      "Sum of active time per session — only inter-event gaps of 5 minutes or less are counted, so leaving a session open overnight does NOT inflate this. Closer to 'how long you actually worked' than to wall-clock."
   },
   col_time_model: {
-    short: 'Wall-clock time from sessions where this model was used the most.',
+    short: 'Hands-on time on sessions where this model was used the most.',
     body:
-      "A single session can use multiple models. Each session is assigned to whichever model it spent the most money on, then this column sums those durations. Idle gaps are included."
+      "A single session can use multiple models. Each session is assigned to whichever model it spent the most money on, then this column sums their active times — inter-event gaps over 5 minutes are excluded so overnight idle doesn't inflate the number."
   },
   col_duration: {
     short: 'How long this session lasted, from first message to last.',

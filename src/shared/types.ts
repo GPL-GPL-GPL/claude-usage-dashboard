@@ -64,6 +64,7 @@ export interface NamedBucket extends TokenBucket {
   top_model: string | null
   top_model_share: number
   total_duration_sec: number
+  active_duration_sec: number
 }
 
 export interface DayBucket extends TokenBucket {

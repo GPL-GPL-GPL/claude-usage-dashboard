@@ -73,13 +73,13 @@ export default function ProjectsView({ report }: Props): JSX.Element {
     },
     {
       key: 'time',
-      label: 'Time',
+      label: 'Active time',
       tip: TIPS.col_time.short,
       tipBody: TIPS.col_time.body,
       align: 'right',
-      width: 84,
-      render: (r) => formatDuration(r.total_duration_sec),
-      sort: (a, b) => a.total_duration_sec - b.total_duration_sec
+      width: 96,
+      render: (r) => formatDuration(r.active_duration_sec),
+      sort: (a, b) => a.active_duration_sec - b.active_duration_sec
     },
     {
       key: 'prompts',

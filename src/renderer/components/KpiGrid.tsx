@@ -112,7 +112,7 @@ export default function KpiGrid({ report }: Props): JSX.Element {
     {
       label: 'Total time',
       value: formatDuration(t.total_duration_sec),
-      hint: `${formatInt(t.active_session_count)} timed sessions · wall-clock`,
+      hint: `wall-clock · ${formatDuration(t.active_duration_sec)} active`,
       tipShort: TIPS.total_time.short,
       tipBody: TIPS.total_time.body
     },
