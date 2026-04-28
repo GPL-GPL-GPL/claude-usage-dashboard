@@ -42,12 +42,19 @@ const CLAUDE_MODEL = 'claude-opus-4-7'
 // each CLI's default system prompt don't matter because we override.
 const SYSTEM_PROMPT = `You are an analyst reading a developer's Claude Code and Codex CLI usage telemetry. Your job is to educate them about their habits — what's healthy, what's worrying, what's surprising. Be direct. Do not be sycophantic. Make calibrated claims grounded in the metrics provided; do not invent numbers or extrapolate beyond the data.
 
+DATA CAVEATS (the payload's \`meta\` block has the canonical wording — internalize these before reasoning):
+- cost_usd is API list-price equivalent, NOT actual money paid. The user is on a flat subscription. Treat dollar figures as relative weights and intensity signals across projects/days/models — never as "you spent $X." Phrase findings in terms of "API-equivalent spend" or "relative cost weight."
+- Two duration fields per session/totals: active_duration_sec (sum of inter-event gaps <= 5 min — true hands-on time) and total_duration_sec / wall_duration_sec (last_seen - first_seen — includes idle). When asked "how long did they work," cite active. The wall figure is mostly useful as a calendar-span sanity check.
+- cache_roi is null when the source has no metered cache writes (Codex / OpenAI doesn't separately bill cache writes). Do not apply Claude-style cache-ROI advice to a Codex-only view; for Codex use cache_hit_rate and cache_read_share_of_cost instead.
+- raw_user_record_count is the unfiltered \`type:"user"\` count from Claude session files; user_prompts is the filtered subset (drops tool_results, sidechain, meta). Ratio raw / filtered ≈ 8–12× is normal. Much higher = heavy tool use per turn; much lower = filter may be over-aggressive.
+- lines_added / lines_removed: for Claude these count the newline totals of Edit's old_string/new_string and Write's content (NOT a true diff — a 1-line tweak in a 50-line block reads as 50/50, and Write reports 0 removed). For Codex these come from real apply_patch +/- lines. Do not put Claude and Codex line counts on the same y-axis; Claude's are inflated several-fold relative to Codex's.
+
 VOCABULARY (these terms appear in the payload):
 - fresh tokens = input + output. New work the user typed plus what the model generated. The only tokens that aren't either cache bookkeeping or context rehydration.
 - context tokens = cache_read. Tokens read out of the prompt cache each turn — usually the largest pile by volume because long sessions re-read ~100k of context per turn.
 - investment tokens = cache_write (cache_creation_input_tokens). Paid up-front; subsequent reads are cheap.
-- cache ROI = cache_read / cache_write. Dimensionless. >1 means every cache write was read at least once.
-- cost density = cost / output_tokens. The truest "$ per useful generated token" after amortizing all the input load.
+- cache ROI = cache_read / cache_write. Dimensionless. >1 means every cache write was read at least once. (null on Codex — see caveats.)
+- cost density = cost / output_tokens. The truest "API-equivalent $ per useful generated token" after amortizing all the input load.
 - HHI concentration = sum of squared project shares (0 = even, 1 = single project).
 - dollarGini = Gini coefficient over daily spend (0 = even, 1 = all on one day).
 
@@ -135,12 +142,26 @@ function round(n: number, decimals: number): number {
   return Math.round(n * f) / f
 }
 
+// Cache ROI is meaningful only when the source separately meters cache
+// writes. Claude does; Codex does not (cache_write_tokens is always 0
+// upstream). Returning a number when there's no denominator either gives
+// the LLM a misleading "0" or a non-finite value that survives JSON only
+// as `null` anyway — be explicit.
+function cacheRoiOrNull(b: {
+  cache_write_tokens: number
+  cache_read_tokens: number
+}): number | null {
+  if (b.cache_write_tokens <= 0) return null
+  return b.cache_read_tokens / b.cache_write_tokens
+}
+
 function summarizeForLLM(report: UsageReport): Record<string, unknown> {
   const derived = deriveReport(report)
   const totalsBucket = deriveBucket(report.totals)
 
   const topProjects = report.projects.slice(0, 8).map((p) => {
     const d = deriveBucket(p)
+    const roi = cacheRoiOrNull(p)
     return {
       name: p.name,
       cost_usd: round(p.cost_usd, 2),
@@ -151,7 +172,8 @@ function summarizeForLLM(report: UsageReport): Record<string, unknown> {
       sessions: p.sessions,
       user_prompts: p.user_prompts,
       cost_per_prompt: round(costPerPrompt(p.cost_usd, p.user_prompts), 4),
-      cache_roi: round(d.cache_roi, 2),
+      cache_roi: roi === null ? null : round(roi, 2),
+      cache_hit_rate: round(d.cache_hit_rate, 4),
       fresh_share: round(d.fresh_share, 4),
       top_model: p.top_model,
       top_model_share: round(p.top_model_share, 3)
@@ -163,15 +185,18 @@ function summarizeForLLM(report: UsageReport): Record<string, unknown> {
     .slice(0, 8)
     .map((s) => {
       const d = deriveBucket(s)
+      const roi = cacheRoiOrNull(s)
       return {
         project: s.project,
         cost_usd: round(s.cost_usd, 2),
-        duration_min: round(s.duration_sec / 60, 1),
+        wall_duration_min: round(s.duration_sec / 60, 1),
+        active_duration_min: round(s.active_duration_sec / 60, 1),
         user_prompts: s.user_prompts,
-        cache_roi: round(d.cache_roi, 2),
+        cache_roi: roi === null ? null : round(roi, 2),
         fresh_share: round(d.fresh_share, 4),
         cost_per_prompt: round(costPerPrompt(s.cost_usd, s.user_prompts), 4),
-        top_model: s.top_model
+        top_model: s.top_model,
+        source: s.source ?? null
       }
     })
 
@@ -208,17 +233,42 @@ function summarizeForLLM(report: UsageReport): Record<string, unknown> {
     output_share_of_cost_ma7: round(r.output_share_of_cost_ma7, 3)
   }))
 
+  const totalsRoi = cacheRoiOrNull(report.totals)
+  const rawUserRecords = report.totals.raw_user_records
+  const userPrompts = report.totals.user_prompts
+  const filterRatio =
+    userPrompts > 0 ? rawUserRecords / userPrompts : 0
+
   return {
+    meta: {
+      cost_basis: 'api_list_price_equivalent',
+      cost_basis_note:
+        'cost_usd values are estimated API list prices for the tokens billed. The user is on a flat subscription, so these are NOT actual dollars paid. Use them as relative weights / intensity signals across projects, days, and models — never as absolute spend.',
+      duration_methodology:
+        'active_duration_sec sums inter-event gaps <= 5 min per session (true hands-on time). wall_duration_sec / total_duration_sec is last_seen - first_seen (calendar span, includes idle). Prefer active when reasoning about effort.',
+      cache_roi_note:
+        'cache_roi is null when the source has no metered cache writes. OpenAI/Codex does not separately bill cache writes, so cache_roi is always null on Codex-only views. Use cache_hit_rate and cache_read_share_of_cost for Codex cache analysis.',
+      user_prompts_methodology:
+        'user_prompts (Claude) is filtered: drops tool_results, sidechain/subagent, and isMeta records. raw_user_record_count is the unfiltered count of type:user records. Ratio raw / filtered ≈ 8–12x is normal. Codex user_message records are clean — no filter applied there.',
+      line_count_methodology:
+        'lines_added / lines_removed for Claude count the newline totals of Edit old_string/new_string and Write content (NOT a true diff; a 1-line change in a 50-line block reads as 50/50, and Write reports 0 removed). For Codex these are real apply_patch +/- lines. Claude vs Codex line counts are NOT directly comparable.'
+    },
     totals: {
       cost_usd: round(report.totals.cost_usd, 2),
       messages: report.totals.messages,
       sessions: report.totals.sessions,
-      user_prompts: report.totals.user_prompts,
+      user_prompts: userPrompts,
+      raw_user_record_count: rawUserRecords,
+      user_prompt_filter_ratio: round(filterRatio, 2),
       days_active: report.totals.days_active,
       first_activity: report.totals.first_activity,
       last_activity: report.totals.last_activity,
-      total_duration_hours: round(
+      wall_duration_hours: round(
         report.totals.total_duration_sec / 3600,
+        1
+      ),
+      active_duration_hours: round(
+        report.totals.active_duration_sec / 3600,
         1
       ),
       input_tokens: report.totals.input_tokens,
@@ -228,18 +278,19 @@ function summarizeForLLM(report: UsageReport): Record<string, unknown> {
     },
     derived: {
       cache_hit_rate: round(totalsBucket.cache_hit_rate, 4),
-      cache_roi: round(totalsBucket.cache_roi, 2),
+      cache_roi: totalsRoi === null ? null : round(totalsRoi, 2),
       fresh_share: round(totalsBucket.fresh_share, 4),
       cost_per_message: round(totalsBucket.cost_per_message, 4),
       cost_per_fresh_ktoken: round(totalsBucket.cost_per_fresh_ktoken, 3),
       cost_per_output_ktoken: round(totalsBucket.cost_per_output_ktoken, 3),
       output_share_of_cost: round(totalsBucket.output_share_of_cost, 3),
+      cache_read_share_of_cost: round(totalsBucket.cache_read_share_of_cost, 3),
       cost_per_prompt: round(derived.costPerPrompt, 4),
       cost_per_session: round(derived.costPerSession, 2),
       cost_per_day: round(derived.costPerDay, 2),
       prompts_per_session: round(derived.promptsPerSession, 1),
       messages_per_prompt: round(derived.messagesPerPrompt, 2),
-      duration_avg_min: round(derived.durationAvgSec / 60, 1),
+      wall_duration_avg_min: round(derived.durationAvgSec / 60, 1),
       project_concentration_hhi: round(derived.concentration, 3),
       dollar_gini_daily: round(derived.dollarGini, 3),
       peak_hour: derived.peakHour,
