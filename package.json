@@ -54,7 +54,6 @@
     "vite": "^5.4.11"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.2.121",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "recharts": "^2.13.3",

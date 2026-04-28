@@ -1,23 +1,21 @@
-// Habit assessment: ships derived usage metrics to a local provider and asks
-// it to read them like an analyst. No API key required — each provider uses
+// Habit assessment: ships derived usage metrics to a local CLI and asks
+// it to read them like an analyst. No API key required — each CLI uses
 // whatever subscription it's logged in with.
 //
-// Provider asymmetry by necessity:
-//   - Claude → @anthropic-ai/claude-agent-sdk's query(). Reads the OAuth
-//     credential cache from `claude login` (~/.claude/.credentials.json),
-//     no ANTHROPIC_API_KEY needed. Same path andromeda-mono uses.
-//   - Codex → `codex exec` shell-out. There's no published JS SDK that
-//     uses Codex's ChatGPT subscription auth, so we drive its CLI in
-//     non-interactive mode with --output-schema for the JSON shape.
+// Both providers run via subprocess shell-out. We had a brief detour
+// through @anthropic-ai/claude-agent-sdk for Claude, but that SDK is just
+// a wrapper that bundles its own claude.exe and shells out anyway —
+// the user already has `claude` on PATH, and the SDK's bundled-binary
+// path resolution fights electron-builder's asar packing. Symmetric
+// shell-out is simpler and avoids the ESM/CJS, asar, and missing-binary
+// issues entirely.
 //
-// Both produce the same InsightsReport. JSON-shape guarantee:
-//   - Claude: prompt-engineered (the Agent SDK doesn't expose
-//     output_config.format). Schema is inlined into the system prompt and
-//     parse failures throw a clear retry-able error.
+// JSON-shape guarantee:
+//   - Claude: --json-schema enforces the response shape directly.
 //   - Codex: --output-schema enforces the shape on disk before we read it.
 //
 // Boundary: this file lives ONLY in main. The renderer never sees the
-// schema, the prompt, or the SDK/CLI output — just the parsed InsightsReport.
+// schema, the prompt, or the CLI output — just the parsed InsightsReport.
 
 import {
   spawn,
@@ -27,7 +25,6 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { homedir } from 'node:os'
 import type {
   AssessmentProvider,
   Insight,
@@ -36,21 +33,6 @@ import type {
   SourceFilter,
   UsageReport
 } from '@shared/types'
-
-// The Agent SDK is ESM-only (sdk.mjs). Loading it via static `import`
-// would force electron-vite to bundle it (breaks the optional native dep
-// that ships claude.exe), and a top-level CJS `require()` would throw
-// ERR_REQUIRE_ESM. Dynamic import() is the only path that keeps the SDK
-// externalized AND loadable from a CJS bundle. Memoized so we only pay
-// the import cost on the first Assess click.
-type ClaudeAgentSDK = typeof import('@anthropic-ai/claude-agent-sdk')
-let sdkPromise: Promise<ClaudeAgentSDK> | null = null
-function loadAgentSdk(): Promise<ClaudeAgentSDK> {
-  if (sdkPromise === null) {
-    sdkPromise = import('@anthropic-ai/claude-agent-sdk')
-  }
-  return sdkPromise
-}
 import { deriveBucket, deriveReport, costPerPrompt } from '@shared/derive'
 import { getLogger, logError } from './logger'
 
@@ -367,21 +349,12 @@ function probeCli(command: string): Promise<boolean> {
   })
 }
 
-// Claude availability is "is `claude login` evidenced on disk" — the SDK
-// shells out to the local `claude` CLI under the hood, so the credential
-// cache is the source of truth. We don't probe the CLI binary directly
-// because the SDK package implies it; we just need to know auth is wired.
-function probeClaudeAuth(): boolean {
-  try {
-    return existsSync(join(homedir(), '.claude', '.credentials.json'))
-  } catch {
-    return false
-  }
-}
-
 export async function checkAvailability(): Promise<ProviderAvailability> {
-  const [codex] = await Promise.all([probeCli('codex')])
-  return { claude: probeClaudeAuth(), codex }
+  const [claude, codex] = await Promise.all([
+    probeCli('claude'),
+    probeCli('codex')
+  ])
+  return { claude, codex }
 }
 
 // ----- per-provider runners ------------------------------------------------
@@ -403,75 +376,39 @@ interface RunOutcome {
   elapsed_ms: number
 }
 
-// Compose system prompt + the JSON schema so the model has the contract
-// directly in its instructions. The Agent SDK doesn't expose
-// output_config.format, so this prompt-side pin is our shape guarantee.
-function claudeSystemPrompt(): string {
-  return `${SYSTEM_PROMPT}
-
-JSON SCHEMA (your response MUST validate against this; emit JSON only, no fences, no commentary):
-${JSON.stringify(RESPONSE_SCHEMA, null, 2)}`
-}
-
 async function runClaude(userPrompt: string, cwd: string): Promise<RunOutcome> {
-  // tools: [] disables every built-in tool — pure text generation, no
-  //   risk of the model trying to read files or run bash on the user's
-  //   machine while assessing.
-  // maxTurns: 1 is single round-trip; the rubric demands one JSON object,
-  //   no tool calls, so the loop has nothing to do beyond the first turn.
-  // cwd: tmpdir() avoids CLAUDE.md auto-discovery from the directory the
-  //   app was launched from.
-  // model: 'claude-opus-4-7' pins so a Sonnet default doesn't silently
-  //   degrade rubric quality.
+  // --print: non-interactive, single response.
+  // --system-prompt replaces Claude Code's default so no tool descriptions
+  //   leak into the analyst persona.
+  // --json-schema enforces the response shape; with text output mode the
+  //   schema-validated JSON object lands on stdout directly.
+  // --disable-slash-commands: skip skill resolution (small startup win,
+  //   keeps the rubric the only "system context" in play).
+  // --model: pin to Opus 4.7 so a Sonnet default doesn't silently degrade.
+  // Auth: subscription via ~/.claude/.credentials.json (`claude login`).
+  const args = [
+    '--print',
+    '--system-prompt',
+    SYSTEM_PROMPT,
+    '--json-schema',
+    JSON.stringify(RESPONSE_SCHEMA),
+    '--disable-slash-commands',
+    '--model',
+    CLAUDE_MODEL,
+    '--effort',
+    'high'
+  ]
+
   const t0 = Date.now()
-  let resultText: string | null = null
-  let modelUsed: string | null = CLAUDE_MODEL
-  let lastError: string | null = null
-
-  const { query } = await loadAgentSdk()
-  const stream = query({
-    prompt: userPrompt,
-    options: {
-      systemPrompt: claudeSystemPrompt(),
-      maxTurns: 1,
-      tools: [],
-      model: CLAUDE_MODEL,
-      cwd
-    }
-  })
-
-  try {
-    for await (const msg of stream) {
-      if (msg.type === 'result') {
-        if (msg.subtype === 'success') {
-          resultText = msg.result
-          // Keep the canonical model id we pinned; SDK doesn't surface
-          // a single "model used" field in the success message.
-        } else {
-          // SDKResultError — capture for the throw below.
-          lastError =
-            msg.errors && msg.errors.length > 0
-              ? msg.errors.join('; ')
-              : `Claude returned ${msg.subtype}`
-          modelUsed = null
-        }
-      } else if (msg.type === 'assistant' && msg.error) {
-        lastError = `assistant error: ${msg.error}`
-      }
-    }
-  } catch (err) {
-    lastError =
-      lastError ?? (err instanceof Error ? err.message : String(err))
-  }
-
+  const { stdout, stderr, code } = await runCli('claude', args, userPrompt, cwd)
   const elapsed_ms = Date.now() - t0
 
-  if (resultText === null) {
+  if (code !== 0) {
     throw new Error(
-      lastError ?? 'Claude returned no result. Try regenerating.'
+      `claude CLI exited ${code}: ${stderr.trim() || stdout.trim() || 'no output'}`
     )
   }
-  return { raw: resultText, model: modelUsed, elapsed_ms }
+  return { raw: stdout, model: CLAUDE_MODEL, elapsed_ms }
 }
 
 async function runCodex(userPrompt: string, cwd: string): Promise<RunOutcome> {
