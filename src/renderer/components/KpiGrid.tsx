@@ -129,6 +129,16 @@ export default function KpiGrid({ report }: Props): JSX.Element {
       hint: `top project holds ${formatFraction(d.concentration, 0)} of cost`,
       tipShort: TIPS.projects.short,
       tipBody: TIPS.projects.body
+    },
+    {
+      label: 'Lines written',
+      value: formatInt(t.lines_added),
+      hint:
+        t.lines_removed > 0
+          ? `${formatInt(t.lines_removed)} removed · net ${formatInt(t.lines_added - t.lines_removed)}`
+          : 'Edit / Write / MultiEdit / apply_patch',
+      tipShort: TIPS.lines_written.short,
+      tipBody: TIPS.lines_written.body
     }
   ]
 

@@ -1,5 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { Api, SourcedReport } from '@shared/types'
+import type {
+  Api,
+  AssessmentProvider,
+  InsightsReport,
+  ProviderAvailability,
+  SourceFilter,
+  SourcedReport
+} from '@shared/types'
 
 // The only surface the renderer is allowed to touch from main.
 
@@ -8,6 +15,15 @@ const api: Api = {
     load: (): Promise<SourcedReport> => ipcRenderer.invoke('usage:load'),
     openClaudeDir: (): Promise<void> => ipcRenderer.invoke('usage:openClaudeDir'),
     openCodexDir: (): Promise<void> => ipcRenderer.invoke('usage:openCodexDir')
+  },
+  insights: {
+    generate: (
+      source: SourceFilter,
+      provider: AssessmentProvider
+    ): Promise<InsightsReport> =>
+      ipcRenderer.invoke('insights:generate', source, provider),
+    availability: (): Promise<ProviderAvailability> =>
+      ipcRenderer.invoke('insights:availability')
   },
   log: {
     error: (msg: string, meta?: Record<string, unknown>): void => {

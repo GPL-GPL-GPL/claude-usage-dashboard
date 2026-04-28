@@ -141,10 +141,69 @@ export const TIPS: Record<string, Tip> = {
       'Your spending per day. Bars = each day; line = 7-day moving average that smooths out spiky days.'
   },
 
+  // ---- Daily-chart metric toggle ------------------------------------------
+  // Each of these is the body copy that appears below the chart in
+  // 'advanced' mode. They explain *what to look for* in the metric — the
+  // agentification narrative is the through-line.
+  daily_metric_cost: {
+    short: 'Dollars spent per day. The abstract economic measure of your AI usage.',
+    body:
+      "Cost is the most rigorous lens, but also the most foreign to people new to API economics. A spike here could mean you wrote a lot, or it could just mean you ran a long session that re-read context many times. Read it alongside the Lines and Sessions views — when all three spike together, you're seeing the agentification leap: more parallel agents producing more concrete output, not just more spend."
+  },
+  daily_metric_lines: {
+    short: 'Lines of code Claude wrote into your files per day. Concrete output.',
+    body:
+      "The legible counterpart to cost. Counts lines from Edit / Write / MultiEdit / apply_patch tool calls — not a true diff (a one-character tweak in a 50-line block reads as 50 lines), but directionally accurate as an effort/output measure. When this curve matches the cost curve, you're paying for output, not for context overhead. When the lines curve flattens while cost rises, your sessions are getting expensive without producing more code."
+  },
+  daily_metric_sessions: {
+    short: 'Distinct sessions per day. The clearest agentification signal.',
+    body:
+      "A session is one conversation thread. One human typically has one or two going at a time — but when you start dispatching parallel sub-agents (each in its own session) for assessment and task breakup, this number explodes. A sharp upward jump here is the moment you stopped working serially with Claude and started orchestrating multiple agents in parallel. That's the leap."
+  },
+  daily_metric_prompts: {
+    short: 'User turns per day. Activity volume.',
+    body:
+      "How many things you typed to Claude. Rises with overall activity; can fall *per session* as agents take over more autonomously (you fire off a high-level task and let the agent run). Read it together with Sessions: rising prompts + rising sessions = more parallel work; rising prompts + flat sessions = longer single-session conversations."
+  },
+
+  // ---- Long-horizon economy section ---------------------------------------
+  econ_dollars_per_line: {
+    short: 'Dollars spent per line of code added — the long-term economic-efficiency metric.',
+    body:
+      "Today this is dominated by what kind of work you're doing — refactors and exploration are expensive per line; greenfield code is cheap. Over months, as your workflow stabilizes, the trend reveals whether you're getting more economic per unit of code: better prompting, tighter task scoping, smarter cache reuse all push it down. The denominator is loose (the parser overcounts replacements as added+removed), but the trend direction is sound. Watch the slope, not the points."
+  },
+  econ_effective_rate: {
+    short: 'Your blended realized $/Mtoken across all token classes — input, output, cache reads, cache writes.',
+    body:
+      "List price for input is several dollars per million tokens; cache reads are about a tenth of that; output costs several times input. Your effective rate is the average across whatever mix of those you actually use. If it sits well below the dashed reference line (your top model's input price), your cache is doing real work. If it creeps up over months, your sessions are getting more output-heavy (good — paying for thinking) or less cache-friendly (bad — paying for re-reading)."
+  },
+  econ_output_share_trend: {
+    short: 'Fraction of dollars going to model output vs. context overhead. Direction matters more than absolute level.',
+    body:
+      "Output tokens are the actual product — what Claude wrote back. Input + cache reads are overhead — context the model has to chew through to produce that output. A rising output share over months means your prompts are getting denser and your sessions tighter. A falling share means your sessions are bloating with rehydration. There's no universal target — typical is 20–60% — but the trend over months is the real signal."
+  },
+  econ_cache_waste: {
+    short: 'Money spent writing context to cache that never got read back enough to amortize. Session-hygiene smell test.',
+    body:
+      "Every cache write costs about 1.25× normal input. It only pays off if Claude re-reads it later. Sessions where ROI < 1 paid the upfront premium without recouping it. This number is small today; as you scale parallel agents, watch it — duplicate context-loading across sub-agents is exactly how this grows. If it climbs faster than your overall spend, your task-breakup pattern is bleeding money on cache that doesn't get reused."
+  },
+
   // ---- Hot spots -----------------------------------------------------------
   hotspots: {
     short:
       'The specific items behind the averages — your single most expensive day, session, prompt, and so on.'
+  },
+
+  // ---- Lines of code ------------------------------------------------------
+  lines_written: {
+    short: 'Lines of code Claude or Codex wrote into your files via Edit, Write, MultiEdit, or apply_patch.',
+    body:
+      "Counts the lines in the chunks each tool call replaced. It's not a true line-by-line diff — a one-character tweak inside a 50-line block reads as 50 added + 50 removed — but it tracks effort/output well at the project, session, and weekly level. Write counts as pure addition (the prior file content isn't recorded). Failed tool calls are included; they're rare enough to ignore."
+  },
+  col_lines: {
+    short: 'Lines of code added · removed by Edit / Write / MultiEdit / apply_patch in this row.',
+    body:
+      'Counts lines in the replacement chunks, not a true diff. Write contributes only added (prior file content unknown). Failed tool calls are included.'
   },
 
   // ---- Shared column labels ------------------------------------------------

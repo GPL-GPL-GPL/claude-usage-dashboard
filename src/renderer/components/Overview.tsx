@@ -4,6 +4,7 @@ import KpiGrid from './KpiGrid'
 import Card from './Card'
 import DailyCostChart from './DailyCostChart'
 import HotSpots from './HotSpots'
+import SegmentedToggle, { type SegmentedOption } from './SegmentedToggle'
 import {
   formatUSD,
   formatFraction,
@@ -12,10 +13,39 @@ import {
 } from '../lib/format'
 import { TIPS } from '../lib/tooltips'
 import { HoverLabel, InfoTooltip } from './InfoTooltip'
+import { useAppStore, type DailyMetric } from '../state/store'
 import tableStyles from './DataTable.module.css'
 
 interface Props {
   report: UsageReport
+}
+
+const METRIC_OPTIONS: ReadonlyArray<SegmentedOption<DailyMetric>> = [
+  { key: 'cost', label: 'Cost' },
+  { key: 'lines', label: 'Lines' },
+  { key: 'sessions', label: 'Sessions' },
+  { key: 'prompts', label: 'Prompts' }
+]
+
+const METRIC_TIP_KEY: Record<DailyMetric, string> = {
+  cost: 'daily_metric_cost',
+  lines: 'daily_metric_lines',
+  sessions: 'daily_metric_sessions',
+  prompts: 'daily_metric_prompts'
+}
+
+const METRIC_TITLE: Record<DailyMetric, string> = {
+  cost: 'Daily cost',
+  lines: 'Daily lines added',
+  sessions: 'Daily sessions',
+  prompts: 'Daily prompts'
+}
+
+const METRIC_SUBTITLE: Record<DailyMetric, (n: number) => string> = {
+  cost: (n) => `${n} days tracked · bars = daily spend · line = 7-day moving average`,
+  lines: (n) => `${n} days tracked · lines of code Claude wrote per day · line = 7-day MA`,
+  sessions: (n) => `${n} days tracked · distinct sessions per day · line = 7-day MA`,
+  prompts: (n) => `${n} days tracked · user turns per day · line = 7-day MA`
 }
 
 export default function Overview({ report }: Props): JSX.Element {
@@ -24,18 +54,56 @@ export default function Overview({ report }: Props): JSX.Element {
   const maxProjectCost = topProjects[0]?.cost_usd ?? 0
   const maxModelCost = topModels[0]?.cost_usd ?? 0
   const totalCost = report.totals.cost_usd
+  const dailyMetric = useAppStore((s) => s.dailyMetric)
+  const setDailyMetric = useAppStore((s) => s.setDailyMetric)
+  const descriptions = useAppStore((s) => s.descriptions)
+  const tip = TIPS[METRIC_TIP_KEY[dailyMetric]]
 
   return (
     <>
       <KpiGrid report={report} />
 
       <Card
-        title="Daily cost"
-        subtitle={`${report.days.length} days tracked · bars = daily spend · line = 7-day moving average`}
-        titleTipShort={TIPS.daily_cost.short}
-        titleTipBody={TIPS.daily_cost.body}
+        title={METRIC_TITLE[dailyMetric]}
+        subtitle={METRIC_SUBTITLE[dailyMetric](report.days.length)}
+        titleTipShort={descriptions === 'none' ? undefined : tip.short}
+        titleTipBody={descriptions === 'none' ? undefined : tip.body}
       >
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            marginBottom: 12
+          }}
+        >
+          <SegmentedToggle
+            ariaLabel="Daily chart metric"
+            active={dailyMetric}
+            onChange={setDailyMetric}
+            options={METRIC_OPTIONS}
+            size="small"
+          />
+        </div>
         <DailyCostChart report={report} />
+        {descriptions === 'advanced' && tip.body && (
+          <p
+            style={{
+              marginTop: 16,
+              padding: '12px 14px',
+              background: 'var(--color-bg-2)',
+              borderLeft: '3px solid var(--color-accent)',
+              borderRadius: 4,
+              fontSize: 12,
+              lineHeight: 1.55,
+              color: 'var(--color-text-muted)'
+            }}
+          >
+            <strong style={{ color: 'var(--color-text)', fontWeight: 600 }}>
+              How to read this:
+            </strong>{' '}
+            {tip.body}
+          </p>
+        )}
       </Card>
 
       <HotSpots report={report} />

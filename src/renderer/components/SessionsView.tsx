@@ -131,6 +131,29 @@ export default function SessionsView({ report }: Props): JSX.Element {
       sort: (a, b) => totalTokens(a) - totalTokens(b)
     },
     {
+      key: 'lines',
+      label: 'Lines +/−',
+      tip: TIPS.col_lines.short,
+      tipBody: TIPS.col_lines.body,
+      align: 'right',
+      width: 108,
+      render: (r) =>
+        r.lines_added > 0 || r.lines_removed > 0 ? (
+          <span>
+            <span style={{ color: 'var(--green, #4ade80)' }}>+{formatInt(r.lines_added)}</span>
+            {r.lines_removed > 0 && (
+              <>
+                {' '}
+                <span style={{ color: 'var(--red, #f87171)' }}>−{formatInt(r.lines_removed)}</span>
+              </>
+            )}
+          </span>
+        ) : (
+          <span className={tableStyles.muted}>—</span>
+        ),
+      sort: (a, b) => a.lines_added - b.lines_added
+    },
+    {
       key: 'cache',
       label: 'Cache hit',
       tip: TIPS.cache_hit_rate.short,

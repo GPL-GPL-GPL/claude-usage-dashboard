@@ -123,6 +123,8 @@ export function expandDays(days: DayBucket[]): DayBucket[] {
         cost_cache_read: 0,
         cost_usd: 0,
         messages: 0,
+        lines_added: 0,
+        lines_removed: 0,
         user_prompts: 0,
         sessions: 0,
         top_model: null
@@ -138,7 +140,10 @@ export function rolling7(days: DayBucket[]): RollingPoint[] {
   for (let i = 0; i < filled.length; i++) {
     const start = Math.max(0, i - 6)
     let cost = 0
+    let costOutput = 0
     let prompts = 0
+    let sessions = 0
+    let linesAdded = 0
     let cacheRead = 0
     let cacheWrite = 0
     let fresh = 0
@@ -146,7 +151,10 @@ export function rolling7(days: DayBucket[]): RollingPoint[] {
     for (let j = start; j <= i; j++) {
       const d = filled[j]
       cost += d.cost_usd
+      costOutput += d.cost_output
       prompts += d.user_prompts
+      sessions += d.sessions
+      linesAdded += d.lines_added
       cacheRead += d.cache_read_tokens
       cacheWrite += d.cache_write_tokens
       fresh += d.input_tokens + d.output_tokens
@@ -160,7 +168,12 @@ export function rolling7(days: DayBucket[]): RollingPoint[] {
       prompts_ma7: prompts / window,
       cost_per_prompt_ma7: prompts > 0 ? cost / prompts : 0,
       cache_roi_ma7: cacheWrite > 0 ? cacheRead / cacheWrite : 0,
-      fresh_share_ma7: total > 0 ? fresh / total : 0
+      fresh_share_ma7: total > 0 ? fresh / total : 0,
+      lines_added_ma7: linesAdded / window,
+      sessions_ma7: sessions / window,
+      cost_per_line_ma7: linesAdded > 0 ? cost / linesAdded : 0,
+      effective_rate_ma7: total > 0 ? (cost / total) * 1_000_000 : 0,
+      output_share_of_cost_ma7: cost > 0 ? costOutput / cost : 0
     })
   }
   return out
@@ -191,6 +204,8 @@ function emptyBucket(): TokenBucket & { user_prompts: number } {
     cost_cache_read: 0,
     cost_usd: 0,
     messages: 0,
+    lines_added: 0,
+    lines_removed: 0,
     user_prompts: 0
   }
 }
@@ -206,6 +221,8 @@ function addDay(acc: TokenBucket & { user_prompts: number }, d: DayBucket): void
   acc.cost_cache_read += d.cost_cache_read
   acc.cost_usd += d.cost_usd
   acc.messages += d.messages
+  acc.lines_added += d.lines_added
+  acc.lines_removed += d.lines_removed
   acc.user_prompts += d.user_prompts
 }
 

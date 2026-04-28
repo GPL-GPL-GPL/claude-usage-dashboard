@@ -1,5 +1,11 @@
 import { useMemo } from 'react'
-import { useAppStore, useActiveReport, type ViewKey, type SourceFilter } from '../state/store'
+import {
+  useAppStore,
+  useActiveReport,
+  type ViewKey,
+  type SourceFilter,
+  type DescriptionsLevel
+} from '../state/store'
 import { formatUSD, formatRelative } from '../lib/format'
 import Overview from './Overview'
 import EconomicsView from './EconomicsView'
@@ -7,11 +13,16 @@ import ActivityView from './ActivityView'
 import ProjectsView from './ProjectsView'
 import SessionsView from './SessionsView'
 import ModelsView from './ModelsView'
+import HabitsView from './HabitsView'
+import SegmentedToggle, { type SegmentedOption } from './SegmentedToggle'
 import styles from './Shell.module.css'
 
 interface NavEntry {
   key: ViewKey
   label: string
+  // Sidebar count next to each entry. Habits doesn't have a stat-style
+  // count; we surface the number of insights from the active scope instead
+  // (handled inline below since it depends on store state, not the report).
   count: (report: NonNullable<ReturnType<typeof useActiveReport>>) => number
 }
 
@@ -21,13 +32,20 @@ const NAV: NavEntry[] = [
   { key: 'activity', label: 'Activity', count: (r) => r.totals.user_prompts },
   { key: 'projects', label: 'Projects', count: (r) => r.projects.length },
   { key: 'sessions', label: 'Sessions', count: (r) => r.sessions.length },
-  { key: 'models', label: 'Models', count: (r) => r.models.length }
+  { key: 'models', label: 'Models', count: (r) => r.models.length },
+  { key: 'habits', label: 'Habits', count: () => 0 }
 ]
 
-const SOURCES: Array<{ key: SourceFilter; label: string }> = [
+const SOURCES: ReadonlyArray<SegmentedOption<SourceFilter>> = [
   { key: 'all', label: 'All' },
   { key: 'claude', label: 'Claude' },
   { key: 'codex', label: 'Codex' }
+]
+
+const DESCRIPTION_LEVELS: ReadonlyArray<SegmentedOption<DescriptionsLevel>> = [
+  { key: 'normal', label: 'Normal', title: 'Hover for tips, click (i) for full text' },
+  { key: 'advanced', label: 'Advanced', title: 'Show "how to read this" prose inline' },
+  { key: 'none', label: 'None', title: 'Hide all explanatory chrome' }
 ]
 
 export default function Shell(): JSX.Element {
@@ -36,8 +54,10 @@ export default function Shell(): JSX.Element {
   const error = useAppStore((s) => s.error)
   const view = useAppStore((s) => s.view)
   const source = useAppStore((s) => s.source)
+  const descriptions = useAppStore((s) => s.descriptions)
   const setView = useAppStore((s) => s.setView)
   const setSource = useAppStore((s) => s.setSource)
+  const setDescriptions = useAppStore((s) => s.setDescriptions)
   const refresh = useAppStore((s) => s.refresh)
 
   const report = useActiveReport()
@@ -45,6 +65,11 @@ export default function Shell(): JSX.Element {
   const generated = report?.generated_at ?? null
   const claudeCost = sourcedReport?.claude.totals.cost_usd ?? 0
   const codexCost = sourcedReport?.codex.totals.cost_usd ?? 0
+  const insightCount = useAppStore(
+    (s) =>
+      s.insights.byScope[`${s.source}:${s.insights.provider}`]?.insights.length ??
+      0
+  )
 
   const body = useMemo(() => {
     if (error) {
@@ -64,6 +89,8 @@ export default function Shell(): JSX.Element {
         return <SessionsView report={report} />
       case 'models':
         return <ModelsView report={report} />
+      case 'habits':
+        return <HabitsView />
       case 'overview':
       default:
         return <Overview report={report} />
@@ -80,29 +107,26 @@ export default function Shell(): JSX.Element {
           <div className={styles.brandSub}>local · read-only</div>
         </div>
 
-        <div className={styles.sourceToggle} role="tablist" aria-label="Source filter">
-          {SOURCES.map(({ key, label }) => {
-            const isActive = source === key
-            const messages = sourcedReport ? sourcedReport[key].totals.messages : 0
-            const disabled = key !== 'all' && sourcedReport !== null && messages === 0
-            return (
-              <button
-                key={key}
-                role="tab"
-                aria-selected={isActive}
-                disabled={disabled}
-                className={
-                  isActive
-                    ? `${styles.sourceToggleButton} ${styles.sourceToggleButtonActive}`
-                    : styles.sourceToggleButton
-                }
-                onClick={() => setSource(key)}
-              >
-                {label}
-              </button>
-            )
-          })}
-        </div>
+        <SegmentedToggle
+          ariaLabel="Source filter"
+          active={source}
+          onChange={setSource}
+          options={SOURCES.map((o) => ({
+            ...o,
+            disabled:
+              o.key !== 'all' &&
+              sourcedReport !== null &&
+              sourcedReport[o.key].totals.messages === 0
+          }))}
+        />
+
+        <div className={styles.toggleGroupLabel}>Descriptions</div>
+        <SegmentedToggle
+          ariaLabel="Descriptions verbosity"
+          active={descriptions}
+          onChange={setDescriptions}
+          options={DESCRIPTION_LEVELS}
+        />
 
         <div className={styles.spacer} />
 
@@ -157,7 +181,12 @@ export default function Shell(): JSX.Element {
           <div className={styles.navSectionLabel}>Views</div>
           {NAV.map((entry) => {
             const isActive = view === entry.key
-            const count = report ? entry.count(report) : 0
+            const count =
+              entry.key === 'habits'
+                ? insightCount
+                : report ? entry.count(report) : 0
+            const display =
+              entry.key === 'habits' && count === 0 ? '—' : count.toLocaleString()
             return (
               <button
                 key={entry.key}
@@ -167,7 +196,7 @@ export default function Shell(): JSX.Element {
                 onClick={() => setView(entry.key)}
               >
                 <span className={styles.navItemLabel}>{entry.label}</span>
-                <span className={styles.navItemCount}>{count.toLocaleString()}</span>
+                <span className={styles.navItemCount}>{display}</span>
               </button>
             )
           })}

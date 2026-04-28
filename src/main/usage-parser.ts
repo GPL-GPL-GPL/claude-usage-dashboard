@@ -116,8 +116,39 @@ function newTokenBucket(): TokenBucket {
     cost_cache_write: 0,
     cost_cache_read: 0,
     cost_usd: 0,
-    messages: 0
+    messages: 0,
+    lines_added: 0,
+    lines_removed: 0
   }
+}
+
+function countLines(s: string | undefined | null): number {
+  if (!s) return 0
+  let nl = 0
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 10) nl++
+  return s.charCodeAt(s.length - 1) === 10 ? nl : nl + 1
+}
+
+// Parse a Codex apply_patch payload (custom envelope with `*** Begin Patch`
+// + per-file headers + `+`/`-` prefixed lines). Returns aggregate add/remove
+// counts. Headers and hunk markers are skipped.
+function countCodexPatch(patch: string): { added: number; removed: number } {
+  let added = 0
+  let removed = 0
+  let i = 0
+  while (i < patch.length) {
+    let j = i
+    while (j < patch.length && patch.charCodeAt(j) !== 10) j++
+    const line = patch.slice(i, j)
+    i = j + 1
+    if (line.startsWith('*** ')) continue
+    if (line.startsWith('@@')) continue
+    if (line.length === 0) continue
+    const c = line.charCodeAt(0)
+    if (c === 43 /* + */) added++
+    else if (c === 45 /* - */) removed++
+  }
+  return { added, removed }
 }
 
 function newTotals(): Totals {
@@ -306,6 +337,16 @@ type ParseEvent =
       source: Source
       sample: MsgSample
     }
+  | {
+      kind: 'edit'
+      ts: string
+      sid: string | null
+      model: string
+      project: string
+      source: Source
+      linesAdded: number
+      linesRemoved: number
+    }
 
 function ensureSession(state: WalkState, sid: string, source: Source): SessionExtra {
   let sb = state.perSession.get(sid)
@@ -322,7 +363,34 @@ function ensureSession(state: WalkState, sid: string, source: Source): SessionEx
   return sb
 }
 
+function addLines(b: TokenBucket, added: number, removed: number): void {
+  b.lines_added += added
+  b.lines_removed += removed
+}
+
 function applyEvent(state: WalkState, ev: ParseEvent): void {
+  if (ev.kind === 'edit') {
+    const { ts, sid, model, project, source, linesAdded, linesRemoved } = ev
+    if (linesAdded === 0 && linesRemoved === 0) return
+    addLines(state.totals, linesAdded, linesRemoved)
+    addLines(ensureBucket(state.perProject, project), linesAdded, linesRemoved)
+    addLines(ensureBucket(state.perModel, model), linesAdded, linesRemoved)
+    if (sid) {
+      const sb = ensureSession(state, sid, source)
+      addLines(sb, linesAdded, linesRemoved)
+    }
+    if (ts) {
+      const day = ts.slice(0, 10)
+      addLines(ensureBucket(state.perDay, day), linesAdded, linesRemoved)
+      const d = new Date(ts)
+      if (!isNaN(d.getTime())) {
+        addLines(ensureBucket(state.perHour, d.getHours()), linesAdded, linesRemoved)
+        addLines(ensureBucket(state.perWeekday, d.getDay()), linesAdded, linesRemoved)
+      }
+    }
+    return
+  }
+
   if (ev.kind === 'prompt') {
     state.totals.user_prompts += 1
     if (ev.sid) {
@@ -467,11 +535,58 @@ async function* readClaudeFile(
 
     const msg = (rec['message'] ?? {}) as Record<string, unknown>
     const usage = msg['usage'] as Record<string, number | null> | undefined
-    if (!usage) continue
-
     const model = (msg['model'] as string | undefined) ?? 'unknown'
     const sid = (rec['sessionId'] as string | undefined) ?? 'unknown'
     const ts = (rec['timestamp'] as string | undefined) ?? ''
+
+    // Scan tool_use blocks for file-mutating tools and emit one edit event
+    // per tool use. Tool failures aren't filtered (they live in a separate
+    // `tool_result` user message later in the file); the inflation from
+    // failed edits is small enough to ignore at the aggregate level.
+    const content = msg['content']
+    if (Array.isArray(content)) {
+      for (const c of content) {
+        if (!c || typeof c !== 'object') continue
+        const block = c as { type?: unknown; name?: unknown; input?: unknown }
+        if (block.type !== 'tool_use') continue
+        const name = block.name as string | undefined
+        const input = (block.input ?? {}) as Record<string, unknown>
+        let added = 0
+        let removed = 0
+        if (name === 'Edit') {
+          removed = countLines(input['old_string'] as string | undefined)
+          added = countLines(input['new_string'] as string | undefined)
+        } else if (name === 'Write') {
+          // Lines removed unknown — Write overwrites whatever was there but
+          // the prior content isn't in the JSONL. Counts as pure addition.
+          added = countLines(input['content'] as string | undefined)
+        } else if (name === 'MultiEdit') {
+          const edits = input['edits']
+          if (Array.isArray(edits)) {
+            for (const e of edits) {
+              if (!e || typeof e !== 'object') continue
+              const er = e as Record<string, unknown>
+              removed += countLines(er['old_string'] as string | undefined)
+              added += countLines(er['new_string'] as string | undefined)
+            }
+          }
+        }
+        if (added > 0 || removed > 0) {
+          yield {
+            kind: 'edit',
+            ts,
+            sid: sid === 'unknown' ? null : sid,
+            model,
+            project: projectLabel,
+            source: 'claude',
+            linesAdded: added,
+            linesRemoved: removed
+          }
+        }
+      }
+    }
+
+    if (!usage) continue
 
     const inp = (usage['input_tokens'] ?? 0) as number
     const out = (usage['output_tokens'] ?? 0) as number
@@ -557,6 +672,38 @@ async function* readCodexFile(path: string): AsyncGenerator<ParseEvent> {
       const payload = (rec['payload'] ?? {}) as Record<string, unknown>
       const m = payload['model'] as string | undefined
       if (m) currentModel = m
+      continue
+    }
+
+    if (rtype === 'response_item') {
+      const payload = (rec['payload'] ?? {}) as Record<string, unknown>
+      const ptype = payload['type']
+      // apply_patch is a custom_tool_call carrying a `*** Begin Patch` blob
+      // in payload.input. Only count completed calls; in-flight or failed
+      // patches don't represent code that landed.
+      if (
+        ptype === 'custom_tool_call' &&
+        payload['name'] === 'apply_patch' &&
+        payload['status'] === 'completed'
+      ) {
+        const input = payload['input']
+        if (typeof input === 'string') {
+          const { added, removed } = countCodexPatch(input)
+          if (added > 0 || removed > 0) {
+            const ts = (rec['timestamp'] as string | undefined) ?? ''
+            yield {
+              kind: 'edit',
+              ts,
+              sid: sessionId,
+              model: currentModel,
+              project: project ?? 'unknown',
+              source: 'codex',
+              linesAdded: added,
+              linesRemoved: removed
+            }
+          }
+        }
+      }
       continue
     }
 
@@ -744,6 +891,8 @@ function buildReport(
         cost_cache_read: b.cost_cache_read,
         cost_usd: b.cost_usd,
         messages: b.messages,
+        lines_added: b.lines_added,
+        lines_removed: b.lines_removed,
         first_seen: first,
         last_seen: last,
         duration_sec: duration,

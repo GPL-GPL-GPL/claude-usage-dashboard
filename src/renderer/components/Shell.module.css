@@ -110,46 +110,13 @@
   cursor: not-allowed;
 }
 
-.sourceToggle {
-  display: inline-flex;
-  align-items: stretch;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--color-bg-2);
-}
-
-.sourceToggleButton {
-  background: transparent;
-  border: none;
-  padding: 6px 12px;
-  font-size: 11px;
+.toggleGroupLabel {
+  font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--color-text-muted);
-  cursor: pointer;
-  transition: all 120ms ease;
-  border-right: 1px solid var(--color-border);
-}
-
-.sourceToggleButton:last-child {
-  border-right: none;
-}
-
-.sourceToggleButton:hover:not(:disabled):not(.sourceToggleButtonActive) {
-  background: var(--color-bg-1);
-  color: var(--color-text);
-}
-
-.sourceToggleButtonActive {
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
-}
-
-.sourceToggleButton:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
+  letter-spacing: 0.08em;
+  color: var(--color-text-dim);
+  margin-left: var(--space-2);
 }
 
 .sourceSplit {

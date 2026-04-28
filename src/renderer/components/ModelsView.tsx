@@ -12,6 +12,7 @@ import {
   shortModelName
 } from '../lib/format'
 import { TIPS } from '../lib/tooltips'
+import { priceLabel } from '@shared/pricing-list'
 import tableStyles from './DataTable.module.css'
 
 interface Props {
@@ -20,22 +21,6 @@ interface Props {
 
 function totalTokens(b: NamedBucket): number {
   return b.input_tokens + b.output_tokens + b.cache_write_tokens + b.cache_read_tokens
-}
-
-// Mirrors the pricing table in src/main/pricing.ts so we can display the
-// effective rate per model without another IPC round-trip.
-const LIST_PRICES: Array<[string, { input: number; output: number; cacheRead: number }]> = [
-  ['opus-4', { input: 15, output: 75, cacheRead: 1.5 }],
-  ['sonnet-4', { input: 3, output: 15, cacheRead: 0.3 }],
-  ['haiku-4', { input: 1, output: 5, cacheRead: 0.1 }]
-]
-
-function priceLabel(model: string): string {
-  const m = model.toLowerCase()
-  for (const [key, p] of LIST_PRICES) {
-    if (m.includes(key)) return `$${p.input} in · $${p.output} out · $${p.cacheRead} cache`
-  }
-  return '—'
 }
 
 export default function ModelsView({ report }: Props): JSX.Element {

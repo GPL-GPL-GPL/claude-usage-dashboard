@@ -34,10 +34,19 @@ const TABLE: Array<[string, ModelPricing]> = [
   // don't silently underprice unknown OpenAI models.
   ['gpt-', { input: 5.0, output: 30.0, cacheWrite: 0, cacheRead: 1.25 }],
 
-  // Anthropic / Claude. The user prefers all Opus 4.x variants priced at
-  // the original Opus 4 rate card ($15/$75) — Anthropic actually dropped
-  // 4.6/4.7 to $5/$25, but using legacy rates better reflects the
-  // perceived premium value of the workload.
+  // Anthropic / Claude — list prices verified April 2026 against
+  // platform.claude.com/docs/en/docs/about-claude/pricing.
+  // Opus 4.5+ is half the legacy Opus 4 rate. cacheWrite uses the 5-min
+  // tier (1.25× input); 1-hour writes are 2× input but Claude Code
+  // sessions cache at 5-min so this matches what the JSONL bills.
+  // Cache read is 0.1× input.
+  // Note: Opus 4.7 ships a new tokenizer that can produce up to ~35% more
+  // tokens for the same source text. That inflation is already in the
+  // input_tokens / output_tokens fields from the API, so it's reflected
+  // in cost without any extra adjustment here.
+  ['opus-4-7', { input: 5.0, output: 25.0, cacheWrite: 6.25, cacheRead: 0.5 }],
+  ['opus-4-6', { input: 5.0, output: 25.0, cacheWrite: 6.25, cacheRead: 0.5 }],
+  ['opus-4-5', { input: 5.0, output: 25.0, cacheWrite: 6.25, cacheRead: 0.5 }],
   ['opus-4', { input: 15.0, output: 75.0, cacheWrite: 18.75, cacheRead: 1.5 }],
   ['sonnet-4', { input: 3.0, output: 15.0, cacheWrite: 3.75, cacheRead: 0.3 }],
   ['haiku-4', { input: 1.0, output: 5.0, cacheWrite: 1.25, cacheRead: 0.1 }]

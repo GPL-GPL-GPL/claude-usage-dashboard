@@ -32,16 +32,19 @@ import {
 } from 'recharts'
 import type { UsageReport } from '@shared/types'
 import { deriveBucket, rolling7 } from '@shared/derive'
+import { priceForModel } from '@shared/pricing-list'
 import Card from './Card'
 import {
   formatUSD,
   formatTokens,
   formatFraction,
   formatRatio,
+  formatInt,
   shortModelName
 } from '../lib/format'
 import { TIPS } from '../lib/tooltips'
 import { HoverLabel, InfoTooltip } from './InfoTooltip'
+import { useAppStore } from '../state/store'
 
 interface Props {
   report: UsageReport
@@ -96,6 +99,8 @@ export default function EconomicsView({ report }: Props): JSX.Element {
     [report.totals, d]
   )
 
+  const descriptions = useAppStore((s) => s.descriptions)
+
   // --- 2. Rolling cache ROI + cost-per-prompt -------------------------------
   const rollingData = useMemo(
     () =>
@@ -107,10 +112,52 @@ export default function EconomicsView({ report }: Props): JSX.Element {
         }),
         roi: Number(r.cache_roi_ma7.toFixed(2)),
         cpp: Number(r.cost_per_prompt_ma7.toFixed(4)),
-        freshShare: Number((r.fresh_share_ma7 * 100).toFixed(1))
+        freshShare: Number((r.fresh_share_ma7 * 100).toFixed(1)),
+        costPerLine: Number(r.cost_per_line_ma7.toFixed(4)),
+        effectiveRate: Number(r.effective_rate_ma7.toFixed(3)),
+        outputShare: Number((r.output_share_of_cost_ma7 * 100).toFixed(1))
       })),
     [report.days]
   )
+
+  // Reference line for the effective-rate chart: blended list input rate
+  // weighted by each model's $-share of total spend. If a model isn't in
+  // the published table, it falls out of the weighted average.
+  const blendedInputRate = useMemo(() => {
+    const total = report.totals.cost_usd
+    if (total === 0) return null
+    let weighted = 0
+    let coveredShare = 0
+    for (const m of report.models) {
+      const p = priceForModel(m.name)
+      if (!p) continue
+      const share = m.cost_usd / total
+      weighted += p.input * share
+      coveredShare += share
+    }
+    if (coveredShare === 0) return null
+    return weighted / coveredShare
+  }, [report.models, report.totals.cost_usd])
+
+  // Wasted cache write: cache_creation tokens that never recouped their
+  // write premium. Scope = sessions whose last activity is in the last 30
+  // days. Per session: cost_cache_write * max(0, 1 - cache_roi).
+  const wastedCache = useMemo(() => {
+    const cutoff = Date.now() - 30 * 86400000
+    let wasted = 0
+    let count = 0
+    for (const s of report.sessions) {
+      if (!s.last_seen) continue
+      if (new Date(s.last_seen).getTime() < cutoff) continue
+      const roi = deriveBucket(s).cache_roi
+      if (roi >= 1) continue
+      const w = s.cost_cache_write * (1 - roi)
+      if (w <= 0) continue
+      wasted += w
+      count += 1
+    }
+    return { wasted, count }
+  }, [report.sessions])
 
   // --- 3. Model mix cost attribution ---------------------------------------
   const modelData = useMemo(() => {
@@ -374,6 +421,305 @@ export default function EconomicsView({ report }: Props): JSX.Element {
           </ResponsiveContainer>
         </div>
       </Card>
+
+      {/* ---- Long-horizon token-economy section ---- */}
+      <LongHorizonSection
+        rollingData={rollingData}
+        blendedInputRate={blendedInputRate}
+        wastedCache={wastedCache}
+        descriptions={descriptions}
+      />
     </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Long-horizon section
+// ---------------------------------------------------------------------------
+//
+// These metrics are noisy week-to-week. They become signal over months as
+// workflows mature and the industry shifts from R&D-mode usage (where
+// time-to-output dominates) to economic-efficiency mode (where $/output
+// dominates). Each chart's caption (in 'advanced' mode) explains what to
+// watch for over a 6-month horizon, not what today's reading means.
+
+interface RollingRow {
+  day: string
+  label: string
+  costPerLine: number
+  effectiveRate: number
+  outputShare: number
+}
+
+interface WastedCache {
+  wasted: number
+  count: number
+}
+
+function LongHorizonSection({
+  rollingData,
+  blendedInputRate,
+  wastedCache,
+  descriptions
+}: {
+  rollingData: RollingRow[]
+  blendedInputRate: number | null
+  wastedCache: WastedCache
+  descriptions: 'advanced' | 'normal' | 'none'
+}): JSX.Element {
+  const showBody = descriptions === 'advanced'
+  const showTips = descriptions !== 'none'
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 24, marginTop: 8 }}>
+      <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: 24 }}>
+        <h2
+          style={{
+            fontSize: 16,
+            fontWeight: 600,
+            color: 'var(--color-text)',
+            margin: 0,
+            letterSpacing: '-0.01em'
+          }}
+        >
+          Long-horizon economy
+        </h2>
+        <p
+          style={{
+            margin: '4px 0 0',
+            fontSize: 12,
+            color: 'var(--color-text-dim)'
+          }}
+        >
+          Noisy week-to-week, signal over months. Watch the trend, not the points.
+        </p>
+      </div>
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+          gap: 24
+        }}
+      >
+        <Card
+          title="$/line trend (7-day MA)"
+          subtitle="dollars spent per line of code added"
+          titleTipShort={showTips ? TIPS.econ_dollars_per_line.short : undefined}
+          titleTipBody={showTips ? TIPS.econ_dollars_per_line.body : undefined}
+        >
+          <div style={{ width: '100%', height: 200 }}>
+            <ResponsiveContainer>
+              <LineChart
+                data={rollingData}
+                margin={{ top: 8, right: 12, left: 8, bottom: 8 }}
+              >
+                <CartesianGrid vertical={false} stroke="var(--color-border)" />
+                <XAxis
+                  dataKey="label"
+                  stroke="var(--color-text-dim)"
+                  tickLine={false}
+                  axisLine={false}
+                  interval="preserveStartEnd"
+                />
+                <YAxis
+                  stroke="var(--color-text-dim)"
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(v: number) => '$' + v.toFixed(2)}
+                  width={56}
+                />
+                <Tooltip
+                  formatter={(v: number) => [formatUSD(v, 3), '$/line']}
+                  cursor={{ stroke: 'var(--color-border-strong)' }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="costPerLine"
+                  stroke="var(--color-chart-1)"
+                  strokeWidth={2}
+                  dot={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+          {showBody && <HowToReadCaption text={TIPS.econ_dollars_per_line.body!} />}
+        </Card>
+
+        <Card
+          title="Effective $/Mtoken trend (7-day MA)"
+          subtitle={
+            blendedInputRate !== null
+              ? `dashed line = blended top-model input price ($${blendedInputRate.toFixed(2)}/M)`
+              : 'your blended realized rate across all token classes'
+          }
+          titleTipShort={showTips ? TIPS.econ_effective_rate.short : undefined}
+          titleTipBody={showTips ? TIPS.econ_effective_rate.body : undefined}
+        >
+          <div style={{ width: '100%', height: 200 }}>
+            <ResponsiveContainer>
+              <LineChart
+                data={rollingData}
+                margin={{ top: 8, right: 12, left: 8, bottom: 8 }}
+              >
+                <CartesianGrid vertical={false} stroke="var(--color-border)" />
+                <XAxis
+                  dataKey="label"
+                  stroke="var(--color-text-dim)"
+                  tickLine={false}
+                  axisLine={false}
+                  interval="preserveStartEnd"
+                />
+                <YAxis
+                  stroke="var(--color-text-dim)"
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(v: number) => '$' + v.toFixed(2)}
+                  width={56}
+                />
+                <Tooltip
+                  formatter={(v: number) => [`$${v.toFixed(2)}/M`, 'Effective rate']}
+                  cursor={{ stroke: 'var(--color-border-strong)' }}
+                />
+                {blendedInputRate !== null && (
+                  <ReferenceLine
+                    y={blendedInputRate}
+                    stroke="var(--color-warning)"
+                    strokeDasharray="4 4"
+                    label={{
+                      value: 'list input',
+                      fill: 'var(--color-warning)',
+                      fontSize: 10,
+                      position: 'insideTopRight'
+                    }}
+                  />
+                )}
+                <Line
+                  type="monotone"
+                  dataKey="effectiveRate"
+                  stroke="var(--color-chart-2)"
+                  strokeWidth={2}
+                  dot={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+          {showBody && <HowToReadCaption text={TIPS.econ_effective_rate.body!} />}
+        </Card>
+      </div>
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+          gap: 24
+        }}
+      >
+        <Card
+          title="Output share of cost (7-day MA)"
+          subtitle="fraction of $ going to model output vs. context overhead"
+          titleTipShort={showTips ? TIPS.econ_output_share_trend.short : undefined}
+          titleTipBody={showTips ? TIPS.econ_output_share_trend.body : undefined}
+        >
+          <div style={{ width: '100%', height: 200 }}>
+            <ResponsiveContainer>
+              <LineChart
+                data={rollingData}
+                margin={{ top: 8, right: 12, left: 8, bottom: 8 }}
+              >
+                <CartesianGrid vertical={false} stroke="var(--color-border)" />
+                <XAxis
+                  dataKey="label"
+                  stroke="var(--color-text-dim)"
+                  tickLine={false}
+                  axisLine={false}
+                  interval="preserveStartEnd"
+                />
+                <YAxis
+                  stroke="var(--color-text-dim)"
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(v: number) => v + '%'}
+                  domain={[0, 100]}
+                  width={48}
+                />
+                <Tooltip
+                  formatter={(v: number) => [v.toFixed(1) + '%', 'Output share']}
+                  cursor={{ stroke: 'var(--color-border-strong)' }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="outputShare"
+                  stroke="var(--color-chart-3)"
+                  strokeWidth={2}
+                  dot={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+          {showBody && <HowToReadCaption text={TIPS.econ_output_share_trend.body!} />}
+        </Card>
+
+        <Card
+          title="Wasted cache writes (last 30 days)"
+          subtitle="cache writes that never recouped their premium"
+          titleTipShort={showTips ? TIPS.econ_cache_waste.short : undefined}
+          titleTipBody={showTips ? TIPS.econ_cache_waste.body : undefined}
+        >
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'flex-start',
+              gap: 8,
+              padding: '24px 4px'
+            }}
+          >
+            <div
+              style={{
+                fontSize: 32,
+                fontWeight: 600,
+                color:
+                  wastedCache.wasted > 1
+                    ? 'var(--color-warning)'
+                    : 'var(--color-text)',
+                fontVariantNumeric: 'tabular-nums',
+                letterSpacing: '-0.02em'
+              }}
+            >
+              {formatUSD(wastedCache.wasted)}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--color-text-dim)' }}>
+              across {formatInt(wastedCache.count)}{' '}
+              {wastedCache.count === 1 ? 'session' : 'sessions'} where
+              cache writes outweighed reads
+            </div>
+          </div>
+          {showBody && <HowToReadCaption text={TIPS.econ_cache_waste.body!} />}
+        </Card>
+      </div>
+    </div>
+  )
+}
+
+function HowToReadCaption({ text }: { text: string }): JSX.Element {
+  return (
+    <p
+      style={{
+        marginTop: 12,
+        padding: '10px 12px',
+        background: 'var(--color-bg-2)',
+        borderLeft: '3px solid var(--color-accent)',
+        borderRadius: 4,
+        fontSize: 11,
+        lineHeight: 1.55,
+        color: 'var(--color-text-muted)'
+      }}
+    >
+      <strong style={{ color: 'var(--color-text)', fontWeight: 600 }}>
+        How to read this:
+      </strong>{' '}
+      {text}
+    </p>
   )
 }
