@@ -499,28 +499,78 @@ export async function generateInsights(
     'insights: response received'
   )
 
-  let parsed: { summary: string; insights: Insight[] }
+  // Always log the raw response — invaluable when the model emits an
+  // unexpected shape. Truncated so a runaway response doesn't bloat logs.
+  log.info(
+    { provider, raw_head: outcome.raw.slice(0, 2000) },
+    'insights: raw response'
+  )
+
+  let parsed: Record<string, unknown>
   try {
-    parsed = JSON.parse(extractJson(outcome.raw))
+    parsed = JSON.parse(extractJson(outcome.raw)) as Record<string, unknown>
   } catch (err) {
     logError('insights: parse failed', {
       provider,
       raw_head: outcome.raw.slice(0, 500)
     })
-    throw new Error(
-      `${provider} returned malformed JSON despite the schema. Try regenerating.`
-    )
+    // Surface the raw text instead of throwing — the user can read what
+    // the model actually returned and decide whether to regenerate.
+    return {
+      summary: `${provider} returned non-JSON output. Raw response below.\n\n${outcome.raw.trim().slice(0, 1500)}`,
+      insights: [],
+      generated_at: new Date().toISOString(),
+      provider,
+      model: outcome.model,
+      source,
+      elapsed_ms: outcome.elapsed_ms
+    }
   }
 
-  if (!parsed.summary || !Array.isArray(parsed.insights)) {
-    throw new Error(
-      `${provider} returned a response missing required fields. Try regenerating.`
-    )
-  }
+  // Lenient extraction. If the model emits a slightly different shape
+  // (e.g. just a summary, or an insights-only array, or wraps under a
+  // different key), pull out what we can rather than blowing the whole
+  // assessment away.
+  const summary =
+    typeof parsed.summary === 'string'
+      ? parsed.summary
+      : typeof parsed.overview === 'string'
+        ? parsed.overview as string
+        : ''
+
+  const rawInsights = Array.isArray(parsed.insights)
+    ? parsed.insights
+    : Array.isArray(parsed.findings)
+      ? parsed.findings
+      : []
+
+  // Filter to insights that have at least the fields the renderer needs
+  // to draw a card. Anything missing title or finding/severity is silently
+  // dropped — better than a malformed render.
+  const insights: Insight[] = (rawInsights as unknown[])
+    .filter((it): it is Record<string, unknown> => typeof it === 'object' && it !== null)
+    .map((it) => ({
+      title: typeof it.title === 'string' ? it.title : '',
+      category: (typeof it.category === 'string' ? it.category : 'cost') as Insight['category'],
+      severity: (typeof it.severity === 'string' ? it.severity : 'watch') as Insight['severity'],
+      finding: typeof it.finding === 'string' ? it.finding : '',
+      explanation: typeof it.explanation === 'string' ? it.explanation : '',
+      evidence: Array.isArray(it.evidence)
+        ? (it.evidence as unknown[]).filter((e): e is string => typeof e === 'string')
+        : []
+    }))
+    .filter((i) => i.title && i.finding)
+
+  // If neither field came back usefully, fall back to surfacing the raw
+  // JSON in the summary so the user can see what the model said.
+  const finalSummary =
+    summary || insights.length > 0
+      ? summary
+      : `${provider} returned a response in an unexpected shape. Raw JSON below.\n\n${JSON.stringify(parsed, null, 2).slice(0, 1500)}`
 
   return {
-    summary: parsed.summary,
-    insights: parsed.insights,
+    summary: finalSummary,
+    insights,
     generated_at: new Date().toISOString(),
     provider,
     model: outcome.model,
