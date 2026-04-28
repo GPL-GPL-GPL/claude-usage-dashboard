@@ -7,6 +7,8 @@
 // are API-equivalent reference prices so total spend is comparable across
 // Claude and Codex; they are NOT what the user actually paid.
 
+import { getLogger } from './logger'
+
 export interface ModelPricing {
   input: number
   output: number
@@ -59,11 +61,23 @@ const DEFAULT: ModelPricing = {
   cacheRead: 0.3
 }
 
+// Track models that have already triggered a fallback warning so a single
+// unrecognized model in a 50k-message corpus only logs once instead of
+// flooding the log file. Reset only by process restart.
+const warnedFallbacks = new Set<string>()
+
 export function priceFor(model: string | null | undefined): ModelPricing {
   if (!model) return DEFAULT
   const m = model.toLowerCase()
   for (const [key, prices] of TABLE) {
     if (m.includes(key)) return prices
+  }
+  if (!warnedFallbacks.has(m)) {
+    warnedFallbacks.add(m)
+    getLogger().warn(
+      { model: m, fallback_input: DEFAULT.input, fallback_output: DEFAULT.output },
+      'pricing: unrecognized model, falling back to DEFAULT (Sonnet-tier) rates'
+    )
   }
   return DEFAULT
 }
