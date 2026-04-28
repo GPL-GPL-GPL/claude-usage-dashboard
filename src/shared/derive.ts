@@ -264,7 +264,8 @@ export interface ReportDerived {
   promptsPerSession: number
   messagesPerPrompt: number
   durationAvgSec: number
-  concentration: number       // Herfindahl-style: sum((share_i)^2) across projects
+  concentration: number       // Herfindahl-style: sum((share_i)^2) across projects (used by insights LLM)
+  topProjectShare: number     // share of total cost held by the single biggest project
   dollarGini: number          // 0 = even across days, 1 = all on one day
   peakHour: number | null
   peakWeekday: number | null
@@ -317,6 +318,7 @@ export function deriveReport(r: UsageReport): ReportDerived {
   const shares =
     t.cost_usd > 0 ? r.projects.map((p) => p.cost_usd / t.cost_usd) : []
   const concentration = shares.reduce((acc, s) => acc + s * s, 0)
+  const topProjectShare = shares[0] ?? 0
 
   const topModel = r.models[0]
   const topModelShare = topModel && t.cost_usd > 0 ? topModel.cost_usd / t.cost_usd : 0
@@ -330,6 +332,7 @@ export function deriveReport(r: UsageReport): ReportDerived {
     messagesPerPrompt: t.user_prompts > 0 ? t.messages / t.user_prompts : 0,
     durationAvgSec: durationAvg,
     concentration,
+    topProjectShare,
     dollarGini: gini(r.days.map((d) => d.cost_usd)),
     peakHour,
     peakWeekday,

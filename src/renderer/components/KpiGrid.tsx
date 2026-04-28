@@ -126,7 +126,7 @@ export default function KpiGrid({ report }: Props): JSX.Element {
     {
       label: 'Projects',
       value: formatInt(report.projects.length),
-      hint: `top project holds ${formatFraction(d.concentration, 0)} of cost`,
+      hint: `top project holds ${formatFraction(d.topProjectShare, 0)} of cost`,
       tipShort: TIPS.projects.short,
       tipBody: TIPS.projects.body
     },
