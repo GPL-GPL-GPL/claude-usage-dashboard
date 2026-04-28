@@ -554,6 +554,14 @@ async function* readClaudeFile(
     crlfDelay: Infinity
   })
 
+  // Dedupe assistant messages by `message.id`. Claude Code occasionally
+  // re-appends the same turn to a session file (e.g. after `--resume`,
+  // or when a backup file lives alongside the live one). Without this
+  // guard each duplicate would double-count tokens, cost, and edit
+  // events. Tracked per-file; cross-file dedupe is left to the per-
+  // session aggregation since each file walks its own JSONL.
+  const seenMessageIds = new Set<string>()
+
   for await (const rawLine of rl) {
     const line = rawLine.trim()
     if (!line) continue
@@ -596,6 +604,11 @@ async function* readClaudeFile(
     if (rtype !== 'assistant') continue
 
     const msg = (rec['message'] ?? {}) as Record<string, unknown>
+    const messageId = msg['id'] as string | undefined
+    if (messageId) {
+      if (seenMessageIds.has(messageId)) continue
+      seenMessageIds.add(messageId)
+    }
     const usage = msg['usage'] as Record<string, number | null> | undefined
     const model = (msg['model'] as string | undefined) ?? 'unknown'
     const sid = (rec['sessionId'] as string | undefined) ?? 'unknown'
