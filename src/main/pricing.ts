@@ -25,18 +25,15 @@ const TABLE: Array<[string, ModelPricing]> = [
   //
   // NOTE on Codex specifically: gpt-5-codex doesn't have a published per-
   // token API price (it's a Codex/ChatGPT subscription model). The rates
-  // below are deliberately pegged to the gpt-5.4 tier ($2.50 / $15) as the
+  // below are deliberately pegged to the gpt-5.5 tier ($5 / $30) as the
   // "API-equivalent reference" for total-spend comparison with Claude.
   // This is editorial — it's NOT what the user actually paid for Codex.
-  // A prior audit pass tried to lower these to the public gpt-5 base
-  // ($1.25 / $10) using third-party trackers, but that under-states the
-  // reference cost and was reverted.
   ['gpt-5.5-pro', { input: 30.0, output: 180.0, cacheWrite: 0, cacheRead: 7.5 }],
   ['gpt-5.5-codex', { input: 5.0, output: 30.0, cacheWrite: 0, cacheRead: 1.25 }],
   ['gpt-5.5', { input: 5.0, output: 30.0, cacheWrite: 0, cacheRead: 1.25 }],
   ['gpt-5.4-mini', { input: 0.25, output: 2.0, cacheWrite: 0, cacheRead: 0.0625 }],
   ['gpt-5.4', { input: 2.5, output: 15.0, cacheWrite: 0, cacheRead: 0.625 }],
-  ['gpt-5-codex', { input: 2.5, output: 15.0, cacheWrite: 0, cacheRead: 0.625 }],
+  ['gpt-5-codex', { input: 5.0, output: 30.0, cacheWrite: 0, cacheRead: 1.25 }],
   ['gpt-5-mini', { input: 0.25, output: 2.0, cacheWrite: 0, cacheRead: 0.0625 }],
   ['gpt-5', { input: 2.5, output: 15.0, cacheWrite: 0, cacheRead: 0.625 }],
   ['gpt-4.1', { input: 2.0, output: 8.0, cacheWrite: 0, cacheRead: 0.5 }],
