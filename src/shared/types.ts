@@ -35,10 +35,20 @@ export interface TokenBucket {
 export interface Totals extends TokenBucket {
   sessions: number
   user_prompts: number
+  // Unfiltered count of `type:"user"` records across Claude session files.
+  // Includes tool_results, sidechain/subagent traffic, and meta records that
+  // user_prompts strips out. Surfaced so the LLM rubric can sanity-check the
+  // filter ratio (raw / filtered ≈ 9× is normal; spikes flag heavy tooling).
+  raw_user_records: number
   days_active: number
   first_activity: string | null
   last_activity: string | null
+  // Wall-clock duration: sum of (last_seen - first_seen) per session. Includes
+  // idle gaps; an 8-hour session with one prompt at each end reports 8h.
   total_duration_sec: number
+  // Active duration: sum of inter-event gaps <= 5 min per session. Excludes
+  // idle stretches; the truer "hands-on time" number.
+  active_duration_sec: number
   active_session_count: number
 }
 
@@ -68,7 +78,10 @@ export interface SessionBucket extends TokenBucket {
   project: string
   first_seen: string | null
   last_seen: string | null
+  // Wall-clock: last_seen - first_seen, includes idle.
   duration_sec: number
+  // Active: sum of inter-event gaps <= 5 min, excludes idle.
+  active_duration_sec: number
   user_prompts: number
   top_model: string | null
   source?: Source

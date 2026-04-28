@@ -156,23 +156,39 @@ function newTotals(): Totals {
     ...newTokenBucket(),
     sessions: 0,
     user_prompts: 0,
+    raw_user_records: 0,
     days_active: 0,
     first_activity: null,
     last_activity: null,
     total_duration_sec: 0,
+    active_duration_sec: 0,
     active_session_count: 0
   }
 }
+
+// Max gap between consecutive events that still counts as the user being
+// hands-on. Anything longer is treated as idle and dropped from
+// active_duration_sec. 5 min is long enough to cover model think-time on
+// hard prompts but short enough that a coffee break won't sneak in.
+const ACTIVE_GAP_MAX_SEC = 300
 
 interface SessionExtra extends TokenBucket {
   first_seen: string | null
   last_seen: string | null
   user_prompts: number
   source: Source
+  // Running total of inter-event gaps <= ACTIVE_GAP_MAX_SEC. Diverges from
+  // wall-clock (last_seen - first_seen) once a session has any idle stretch.
+  active_seconds: number
+  // Timestamp of the most recent event seen for this session, used to
+  // compute the next gap. Events arrive in file order which is chronological
+  // within a single Claude/Codex session file.
+  prev_event_ts: string | null
 }
 
 interface WalkState {
   totals: Totals
+  rawUserRecords: number
   perProject: Map<string, TokenBucket>
   perModel: Map<string, TokenBucket>
   perDay: Map<string, TokenBucket>
@@ -209,6 +225,7 @@ interface WalkState {
 function newWalkState(): WalkState {
   return {
     totals: newTotals(),
+    rawUserRecords: 0,
     perProject: new Map(),
     perModel: new Map(),
     perDay: new Map(),
@@ -347,6 +364,14 @@ type ParseEvent =
       linesAdded: number
       linesRemoved: number
     }
+  // Sidecar event: emitted once per raw `type:"user"` Claude record (and
+  // once per Codex `user_message`) BEFORE any prompt-shaped filter runs.
+  // Used to surface the unfiltered count alongside user_prompts so the
+  // rubric can sanity-check that filter ratio.
+  | {
+      kind: 'raw_user'
+      source: Source
+    }
 
 function ensureSession(state: WalkState, sid: string, source: Source): SessionExtra {
   let sb = state.perSession.get(sid)
@@ -356,11 +381,36 @@ function ensureSession(state: WalkState, sid: string, source: Source): SessionEx
       first_seen: null,
       last_seen: null,
       user_prompts: 0,
-      source
+      source,
+      active_seconds: 0,
+      prev_event_ts: null
     }
     state.perSession.set(sid, sb)
   }
   return sb
+}
+
+// Update active-duration tracking for a session given the timestamp of an
+// event we just processed. The first event in a session seeds prev_event_ts
+// and contributes nothing; each subsequent event adds the gap if it's <=
+// ACTIVE_GAP_MAX_SEC. Negative or zero gaps (out-of-order or same-ts events)
+// don't move the needle.
+function bumpActive(sb: SessionExtra, ts: string): void {
+  if (!ts) return
+  const tsMs = Date.parse(ts)
+  if (!Number.isFinite(tsMs)) return
+  if (sb.prev_event_ts) {
+    const prevMs = Date.parse(sb.prev_event_ts)
+    if (Number.isFinite(prevMs)) {
+      const gapSec = (tsMs - prevMs) / 1000
+      if (gapSec > 0 && gapSec <= ACTIVE_GAP_MAX_SEC) {
+        sb.active_seconds += gapSec
+      }
+    }
+  }
+  if (!sb.prev_event_ts || ts > sb.prev_event_ts) {
+    sb.prev_event_ts = ts
+  }
 }
 
 function addLines(b: TokenBucket, added: number, removed: number): void {
@@ -369,6 +419,11 @@ function addLines(b: TokenBucket, added: number, removed: number): void {
 }
 
 function applyEvent(state: WalkState, ev: ParseEvent): void {
+  if (ev.kind === 'raw_user') {
+    state.rawUserRecords += 1
+    return
+  }
+
   if (ev.kind === 'edit') {
     const { ts, sid, model, project, source, linesAdded, linesRemoved } = ev
     if (linesAdded === 0 && linesRemoved === 0) return
@@ -378,6 +433,7 @@ function applyEvent(state: WalkState, ev: ParseEvent): void {
     if (sid) {
       const sb = ensureSession(state, sid, source)
       addLines(sb, linesAdded, linesRemoved)
+      if (ts) bumpActive(sb, ts)
     }
     if (ts) {
       const day = ts.slice(0, 10)
@@ -402,6 +458,7 @@ function applyEvent(state: WalkState, ev: ParseEvent): void {
       if (ev.ts) {
         if (!sb.first_seen || ev.ts < sb.first_seen) sb.first_seen = ev.ts
         if (!sb.last_seen || ev.ts > sb.last_seen) sb.last_seen = ev.ts
+        bumpActive(sb, ev.ts)
       }
     }
     bumpMap(state.projectPrompts, ev.project)
@@ -432,6 +489,7 @@ function applyEvent(state: WalkState, ev: ParseEvent): void {
   if (ts) {
     sb.first_seen = minTs(sb.first_seen, ts)
     sb.last_seen = maxTs(sb.last_seen, ts)
+    bumpActive(sb, ts)
 
     const d = new Date(ts)
     if (!isNaN(d.getTime())) {
@@ -516,6 +574,10 @@ async function* readClaudeFile(
       // hook reminders). Counting all of them inflates user_prompts by
       // ~9x in practice, which then distorts cost/prompt and prompts/session.
       // Only emit when the record looks like a real user turn.
+      //
+      // Emit a raw_user sidecar BEFORE filtering so the LLM rubric sees
+      // the unfiltered count and can sanity-check the filter ratio.
+      yield { kind: 'raw_user', source: 'claude' }
       if (rec['isMeta'] === true || rec['isSidechain'] === true) continue
       const msg = (rec['message'] ?? {}) as Record<string, unknown>
       const content = msg['content']
@@ -714,6 +776,10 @@ async function* readCodexFile(path: string): AsyncGenerator<ParseEvent> {
 
     if (ptype === 'user_message') {
       const ts = (rec['timestamp'] as string | undefined) ?? ''
+      // Codex `user_message` is already a clean user turn — no filter
+      // needed. Emit raw_user for parity so totals.raw_user_records is
+      // populated for both sources.
+      yield { kind: 'raw_user', source: 'codex' }
       yield {
         kind: 'prompt',
         ts,
@@ -824,6 +890,7 @@ function buildReport(
 ): UsageReport {
   state.totals.sessions = state.perSession.size
   state.totals.days_active = state.perDay.size
+  state.totals.raw_user_records = state.rawUserRecords
 
   const projects: NamedBucket[] = [...state.perProject.entries()]
     .map(([name, b]) => {
@@ -896,6 +963,7 @@ function buildReport(
         first_seen: first,
         last_seen: last,
         duration_sec: duration,
+        active_duration_sec: Math.floor(b.active_seconds),
         user_prompts: b.user_prompts,
         top_model: top?.name ?? null,
         source: b.source
@@ -910,6 +978,7 @@ function buildReport(
   const projectByName = new Map<string, NamedBucket>(projects.map((p) => [p.name, p]))
   const modelByName = new Map<string, NamedBucket>(models.map((m) => [m.name, m]))
   for (const s of sessions) {
+    state.totals.active_duration_sec += s.active_duration_sec
     if (s.duration_sec <= 0) continue
     state.totals.total_duration_sec += s.duration_sec
     state.totals.active_session_count += 1
