@@ -1,13 +1,16 @@
 import { ipcMain, shell } from 'electron'
 import type {
+  AggregateReport,
   AssessmentProvider,
   InsightsReport,
   ProviderAvailability,
+  PushSnapshotResult,
   SourceFilter,
   SourcedReport
 } from '@shared/types'
 import { parseAllSessions, getClaudeDir, getCodexDir } from './usage-parser'
 import { generateInsights, checkAvailability } from './insights'
+import { loadAggregate, pushSnapshot } from './snapshot'
 import { getLogger, logError } from './logger'
 
 // Central registration of every IPC channel the preload bridge exposes.
@@ -74,6 +77,24 @@ export function registerIpc(): void {
       }
     }
   )
+
+  ipcMain.handle('snapshot:push', async (): Promise<PushSnapshotResult> => {
+    try {
+      return await pushSnapshot()
+    } catch (err) {
+      logError('ipc snapshot:push failed', err)
+      throw new Error((err as Error).message ?? 'snapshot push failed')
+    }
+  })
+
+  ipcMain.handle('snapshot:loadAggregate', async (): Promise<AggregateReport> => {
+    try {
+      return await loadAggregate()
+    } catch (err) {
+      logError('ipc snapshot:loadAggregate failed', err)
+      throw new Error((err as Error).message ?? 'snapshot aggregate failed')
+    }
+  })
 
   ipcMain.on('log:error', (_e, msg: string, meta?: Record<string, unknown>) => {
     log.error({ ...(meta ?? {}), source: 'renderer' }, msg)

@@ -1,9 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
+  AggregateReport,
   Api,
   AssessmentProvider,
   InsightsReport,
   ProviderAvailability,
+  PushSnapshotResult,
   SourceFilter,
   SourcedReport
 } from '@shared/types'
@@ -24,6 +26,11 @@ const api: Api = {
       ipcRenderer.invoke('insights:generate', source, provider),
     availability: (): Promise<ProviderAvailability> =>
       ipcRenderer.invoke('insights:availability')
+  },
+  snapshot: {
+    push: (): Promise<PushSnapshotResult> => ipcRenderer.invoke('snapshot:push'),
+    loadAggregate: (): Promise<AggregateReport> =>
+      ipcRenderer.invoke('snapshot:loadAggregate')
   },
   log: {
     error: (msg: string, meta?: Record<string, unknown>): void => {

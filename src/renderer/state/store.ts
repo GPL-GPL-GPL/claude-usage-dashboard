@@ -1,14 +1,20 @@
 import { create } from 'zustand'
 import type {
+  AggregateReport,
   AssessmentProvider,
   InsightsReport,
   ProviderAvailability,
+  PushSnapshotResult,
   SourceFilter,
   SourcedReport,
   UsageReport
 } from '@shared/types'
 
 export type { SourceFilter } from '@shared/types'
+
+// 'local'        — this machine's live data parsed from ~/.claude + ~/.codex
+// 'all-machines' — aggregated SourcedReport built from snapshots in the repo
+export type Scope = 'local' | 'all-machines'
 
 export type ViewKey =
   | 'overview'
@@ -56,21 +62,37 @@ interface InsightsState {
   provider: AssessmentProvider
 }
 
+// Cross-machine snapshot state. Aggregate is loaded lazily on first
+// switch to All Machines scope; push tracks the in-flight git operation.
+interface SnapshotState {
+  aggregate: AggregateReport | null
+  loadingAggregate: boolean
+  aggregateError: string | null
+  pushing: boolean
+  pushError: string | null
+  lastPush: PushSnapshotResult | null
+}
+
 interface AppState {
   report: SourcedReport | null
   loading: boolean
   error: string | null
   view: ViewKey
   source: SourceFilter
+  scope: Scope
   dailyMetric: DailyMetric
   descriptions: DescriptionsLevel
   insights: InsightsState
+  snapshot: SnapshotState
   setView: (view: ViewKey) => void
   setSource: (source: SourceFilter) => void
+  setScope: (s: Scope) => void
   setDailyMetric: (m: DailyMetric) => void
   setDescriptions: (d: DescriptionsLevel) => void
   setProvider: (p: AssessmentProvider) => void
   refresh: () => Promise<void>
+  loadAggregate: () => Promise<void>
+  pushSnapshot: () => Promise<void>
   generateInsights: (
     source: SourceFilter,
     provider: AssessmentProvider
@@ -84,6 +106,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   error: null,
   view: 'overview',
   source: 'all',
+  scope: 'local',
   dailyMetric: 'cost',
   descriptions: 'normal',
   insights: {
@@ -93,8 +116,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     availability: null,
     provider: 'claude'
   },
+  snapshot: {
+    aggregate: null,
+    loadingAggregate: false,
+    aggregateError: null,
+    pushing: false,
+    pushError: null,
+    lastPush: null
+  },
   setView: (view) => set({ view }),
   setSource: (source) => set({ source }),
+  setScope: (scope) => {
+    set({ scope })
+    if (scope === 'all-machines' && get().snapshot.aggregate === null) {
+      void get().loadAggregate()
+    }
+  },
   setDailyMetric: (dailyMetric) => set({ dailyMetric }),
   setDescriptions: (descriptions) => set({ descriptions }),
   setProvider: (provider) =>
@@ -108,6 +145,48 @@ export const useAppStore = create<AppState>((set, get) => ({
       const message = err instanceof Error ? err.message : String(err)
       window.api.log.error('refresh failed', { message })
       set({ loading: false, error: message })
+    }
+  },
+  loadAggregate: async () => {
+    set((s) => ({
+      snapshot: { ...s.snapshot, loadingAggregate: true, aggregateError: null }
+    }))
+    try {
+      const aggregate = await window.api.snapshot.loadAggregate()
+      set((s) => ({
+        snapshot: { ...s.snapshot, aggregate, loadingAggregate: false }
+      }))
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      window.api.log.error('aggregate load failed', { message })
+      set((s) => ({
+        snapshot: {
+          ...s.snapshot,
+          loadingAggregate: false,
+          aggregateError: message
+        }
+      }))
+    }
+  },
+  pushSnapshot: async () => {
+    set((s) => ({
+      snapshot: { ...s.snapshot, pushing: true, pushError: null }
+    }))
+    try {
+      const lastPush = await window.api.snapshot.push()
+      set((s) => ({
+        snapshot: { ...s.snapshot, pushing: false, lastPush }
+      }))
+      // After a successful push the local repo's snapshots/ dir has
+      // changed; re-read so the All Machines view reflects what we just
+      // committed.
+      await get().loadAggregate()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      window.api.log.error('snapshot push failed', { message })
+      set((s) => ({
+        snapshot: { ...s.snapshot, pushing: false, pushError: message }
+      }))
     }
   },
   generateInsights: async (source, provider) => {
@@ -171,7 +250,24 @@ export function useActiveInsight(): InsightsReport | null {
 }
 
 // Returns the active per-source UsageReport based on the current source
-// filter. Components keep their existing `report: UsageReport` prop shape.
+// filter and scope. In local scope this is the live parsed report; in
+// all-machines scope it's the aggregated SourcedReport built from
+// snapshot files.
 export function useActiveReport(): UsageReport | null {
-  return useAppStore((s) => (s.report ? s.report[s.source] : null))
+  return useAppStore((s) => {
+    const sourced = pickSourced(s)
+    return sourced ? sourced[s.source] : null
+  })
+}
+
+// Same scope-aware pick, but returns the full SourcedReport so the
+// topbar can show the Claude/Codex split for the active scope.
+export function useActiveSourcedReport(): SourcedReport | null {
+  return useAppStore(pickSourced)
+}
+
+function pickSourced(s: AppState): SourcedReport | null {
+  return s.scope === 'all-machines'
+    ? s.snapshot.aggregate?.report ?? null
+    : s.report
 }

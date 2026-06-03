@@ -188,6 +188,27 @@ export interface ProviderAvailability {
 
 export type SourceFilter = 'all' | 'claude' | 'codex'
 
+// Outcome of a "snapshot & push" run. `committed` is false when this
+// machine's snapshot already matched what's in the repo (no diff to push).
+export interface PushSnapshotResult {
+  machine_id: string
+  hostname: string
+  snapshot_path: string
+  committed: boolean
+  pushed: boolean
+  message: string
+}
+
+// Snapshot-aggregated SourcedReport plus the machines that contributed.
+// `repo_root` is null when we couldn't locate a git checkout (packaged
+// build) — renderer uses that to show guidance instead of an empty view.
+export interface AggregateReport {
+  report: SourcedReport
+  machine_count: number
+  machines: Array<{ machine_id: string; hostname: string; snapshot_at: string }>
+  repo_root: string | null
+}
+
 export interface Api {
   usage: {
     load: () => Promise<SourcedReport>
@@ -200,6 +221,10 @@ export interface Api {
       provider: AssessmentProvider
     ) => Promise<InsightsReport>
     availability: () => Promise<ProviderAvailability>
+  }
+  snapshot: {
+    push: () => Promise<PushSnapshotResult>
+    loadAggregate: () => Promise<AggregateReport>
   }
   log: {
     error: (msg: string, meta?: Record<string, unknown>) => void
