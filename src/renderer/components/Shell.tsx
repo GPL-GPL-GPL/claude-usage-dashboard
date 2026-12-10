@@ -49,7 +49,7 @@ const SCOPES: ReadonlyArray<SegmentedOption<Scope>> = [
   {
     key: 'all-machines',
     label: 'All machines',
-    title: 'Sum of every snapshot file in this repo'
+    title: 'Sum of every snapshot file in the snapshot repository'
   }
 ]
 
@@ -112,16 +112,17 @@ export default function Shell(): JSX.Element {
     if (aggregateUnavailable) {
       return (
         <div className={styles.errorBanner}>
-          No git repo found. The All Machines view reads snapshot files from
-          this repo's <code>snapshots/</code> directory — run the app from a
-          cloned checkout (dev mode) rather than the packaged installer.
+          No snapshot repository. The All Machines view reads snapshot files
+          from the <code>snapshots/</code> directory of a separate git checkout
+          — set <code>CLAUDE_USAGE_SNAPSHOT_REPO</code> to the path of a
+          repository you own (a private one), then restart the app.
         </div>
       )
     }
     if (aggregateEmpty) {
       return (
         <div className={styles.loadingBanner}>
-          No snapshots in this repo yet. Click <strong>Snapshot &amp; Push</strong>
+          No snapshots in the snapshot repository yet. Click <strong>Snapshot &amp; Push</strong>
           {' '}to upload this machine's stats.
         </div>
       )

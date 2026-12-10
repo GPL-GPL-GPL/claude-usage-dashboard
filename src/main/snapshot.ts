@@ -1,7 +1,8 @@
 // Snapshot service (main process). Three jobs:
-//   1. Find the git repo this app is running from (walk up from __dirname,
-//      then fall back to cwd). All snapshot reads/writes live in
-//      <repoRoot>/snapshots/.
+//   1. Find the snapshot repository: a separate git checkout named by
+//      CLAUDE_USAGE_SNAPSHOT_REPO. All snapshot reads/writes live in
+//      <repoRoot>/snapshots/. Snapshots hold real project paths, session
+//      times and spend, so they never go into the app's own checkout.
 //   2. `pushSnapshot()` — generate fresh usage, write this machine's
 //      snapshot file, commit + push.
 //   3. `loadAggregate()` — read all snapshot files and fold them into a
@@ -14,7 +15,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { hostname, platform } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { SourcedReport } from '@shared/types'
 import {
@@ -48,22 +49,18 @@ export interface AggregateResult {
 
 // ----- repo discovery -------------------------------------------------------
 
-// In dev (`npm run dev`), cwd is the project root and __dirname lives at
-// <root>/out/main. Either anchor lands in the repo. In packaged builds
-// neither is a git checkout — we return null and the renderer shows
-// "snapshot/push not available in packaged build" guidance.
+// The snapshot repository is a git checkout the user owns, normally a private
+// one, named by this variable as an absolute path. Unset, or not a git
+// checkout, means the feature is off: we return null and the renderer says
+// how to turn it on. The app's own checkout is never used, so running from a
+// clone of a public repository cannot publish usage data.
+export const SNAPSHOT_REPO_ENV = 'CLAUDE_USAGE_SNAPSHOT_REPO'
+
 function findRepoRoot(): string | null {
-  const candidates = [process.cwd(), __dirname]
-  for (const start of candidates) {
-    let dir = resolve(start)
-    let last = ''
-    while (dir !== last) {
-      if (existsSync(join(dir, '.git'))) return dir
-      last = dir
-      dir = dirname(dir)
-    }
-  }
-  return null
+  const configured = process.env[SNAPSHOT_REPO_ENV]?.trim()
+  if (!configured) return null
+  const dir = resolve(configured)
+  return existsSync(join(dir, '.git')) ? dir : null
 }
 
 function snapshotsDir(repoRoot: string): string {
@@ -152,7 +149,7 @@ export async function pushSnapshot(): Promise<PushResult> {
   const repoRoot = findRepoRoot()
   if (!repoRoot) {
     throw new Error(
-      'No git repo found. Snapshot push requires running from a cloned checkout (dev mode), not the packaged installer.'
+      `No snapshot repository. Set ${SNAPSHOT_REPO_ENV} to the path of a git checkout you own (a private repository), then restart the app.`
     )
   }
 
